@@ -1084,6 +1084,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('aguacate avocat');
   });
 
+  // @gate enableSuspendedMemoReuse
   it(
     'wrap an async function with useMemo to skip running the function ' +
       'twice when loading new data',
@@ -1116,6 +1117,7 @@ describe('ReactUse', () => {
     },
   );
 
+  // @gate enableSuspendedMemoReuse
   it('reuses useMemo promise when a mounting component suspends into a fallback', async () => {
     function App({text}) {
       const promiseForText = useMemo(() => getAsyncText(text), [text]);
@@ -1148,6 +1150,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput(<div>Hello</div>);
   });
 
+  // @gate enableSuspendedMemoReuse
   it('state setters keep working after reusing stashed mount hooks', async () => {
     let setCount;
     function App({text}) {
@@ -1180,6 +1183,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('Hello1');
   });
 
+  // @gate enableSuspendedMemoReuse
   it('reuses stashed mount hooks for components that use useTransition', async () => {
     let startLocalTransition;
     let setLabel;
@@ -1220,6 +1224,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('Hello!');
   });
 
+  // @gate enableSuspendedMemoReuse
   it('does not reuse stashed useMemo when its deps change before commit', async () => {
     function App({text}) {
       const promiseForText = useMemo(() => getAsyncText(text), [text]);
@@ -1253,6 +1258,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('B');
   });
 
+  // @gate enableSuspendedMemoReuse
   it('reuses useMemo promise when an update suspends into a fallback', async () => {
     function App({text}) {
       const promiseForText = useMemo(() => getAsyncText(text), [text]);
@@ -1279,6 +1285,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('B');
   });
 
+  // @gate enableSuspendedMemoReuse
   it('refetches when props change again while an update is suspended', async () => {
     function App({text}) {
       const promiseForText = useMemo(() => getAsyncText(text), [text]);
@@ -1306,6 +1313,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('C');
   });
 
+  // @gate enableSuspendedMemoReuse
   it('applies state updates made while an update is suspended', async () => {
     let setCount;
     function App({text}) {
@@ -1336,6 +1344,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('B1');
   });
 
+  // @gate enableSuspendedMemoReuse
   it('reuses useMemo promise when a suspended transition is interrupted', async () => {
     let setLabel;
     function Label() {
@@ -1381,7 +1390,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('Label!B');
   });
 
-  // @gate enableNoCloningMemoCache
+  // @gate enableSuspendedMemoReuse
   it('reuses memo cache promises from React Compiler output across suspended attempts', async () => {
     const c = require('react/compiler-runtime').c;
     // Shape of React Compiler output for:
@@ -1426,6 +1435,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('B');
   });
 
+  // @gate enableSuspendedMemoReuse
   it('reuses a sentinel-guarded memo cache promise from React Compiler output on mount', async () => {
     const _c = require('react/compiler-runtime').c;
     function fetchData() {

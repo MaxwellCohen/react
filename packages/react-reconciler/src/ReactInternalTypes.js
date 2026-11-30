@@ -83,6 +83,7 @@ export type Dependencies = {
 export type MemoCache = {
   data: Array<Array<any>>,
   index: number,
+  pendingData?: Array<Array<any>> | null,
 };
 
 // A Fiber is work on a Component that needs to be done or was done. There can

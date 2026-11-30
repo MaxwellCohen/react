@@ -40,6 +40,7 @@ import {
   enableTransitionTracing,
   enableLegacyCache,
   enableNoCloningMemoCache,
+  enableSuspendedMemoReuse,
   enableViewTransition,
   enableGestureTransition,
 } from 'shared/ReactFeatureFlags';
@@ -526,7 +527,11 @@ export function renderWithHooks<Props, SecondArg>(
   workInProgress.memoizedState = null;
   workInProgress.updateQueue = null;
   workInProgress.lanes = NoLanes;
-  if (current === null && abandonedMounts.length > 0) {
+  if (
+    enableSuspendedMemoReuse &&
+    current === null &&
+    abandonedMounts.length > 0
+  ) {
     const i = abandonedMounts.findIndex(f => isSamePosition(f, workInProgress));
     if (i !== -1) {
       const abandoned = abandonedMounts.splice(i, 1)[0];
@@ -955,6 +960,7 @@ function isSamePosition(a: Fiber | null, b: Fiber | null): boolean {
 
 export function resetHooksOnUnwind(workInProgress: Fiber): void {
   if (
+    enableSuspendedMemoReuse &&
     workInProgress.alternate === null &&
     abandonedMounts.push(workInProgress) > 50
   ) {
@@ -1216,6 +1222,10 @@ function useMemoCache(size: number): Array<mixed> {
       if (currentUpdateQueue !== null) {
         const currentMemoCache: ?MemoCache = currentUpdateQueue.memoCache;
         if (currentMemoCache != null) {
+          // An uncommitted attempt's copy, reused across suspended retries.
+          const pendingData = enableSuspendedMemoReuse
+            ? currentMemoCache.pendingData
+            : null;
           memoCache = {
             // When enableNoCloningMemoCache is enabled, instead of treating the
             // cache as copy-on-write, like we do with fibers, we share the same
@@ -1241,10 +1251,15 @@ function useMemoCache(size: number): Array<mixed> {
             // extremely common in a Suspense-driven (e.g. RSC or Relay) app.
             data: enableNoCloningMemoCache
               ? currentMemoCache.data
-              : // Clone the memo cache before each render (copy-on-write)
-                currentMemoCache.data.map(array => array.slice()),
+              : pendingData != null
+                ? pendingData
+                : // Clone the memo cache before each render (copy-on-write)
+                  currentMemoCache.data.map(array => array.slice()),
             index: 0 as number,
           };
+          if (enableSuspendedMemoReuse && !enableNoCloningMemoCache) {
+            currentMemoCache.pendingData = memoCache.data;
+          }
         }
       }
     }
@@ -3000,7 +3015,11 @@ function updateMemo<T>(
     }
     // Memo hooks don't use baseState; it holds an uncommitted attempt's result.
     const p = hook.baseState;
-    if (p !== null && areHookInputsEqual(nextDeps, p[1])) {
+    if (
+      enableSuspendedMemoReuse &&
+      p !== null &&
+      areHookInputsEqual(nextDeps, p[1])
+    ) {
       return (hook.memoizedState = p)[0];
     }
   }
@@ -3014,7 +3033,7 @@ function updateMemo<T>(
     }
   }
   hook.memoizedState = [nextValue, nextDeps];
-  if (currentHook !== null) {
+  if (enableSuspendedMemoReuse && currentHook !== null) {
     currentHook.baseState = hook.memoizedState;
   }
   return nextValue;
