@@ -264,7 +264,7 @@ type ResolvedModuleChunk<T> = {
 type ResolvedLedgerChunk<T> = {
   status: 'resolved_ledger',
   value: LedgerTotalRecord,
-  reason: Response,
+  reason: null | Response, // DEV-only
   _children: Array<SomeChunk<any>> | ProfilingResult, // Profiling-only
   _debugChunk: null, // DEV-only
   _debugInfo: ReactDebugInfo, // DEV-only
@@ -4822,6 +4822,7 @@ type LedgerTotalRecord = {
   graph: null | LedgerGraph,
   cell: null | LedgerCell,
   visitedUnits: null | WeakSet<UnitRecord>,
+  entries: null | Array<mixed>,
 };
 
 type ResponseLedgers = {
@@ -4849,8 +4850,9 @@ function getResponseLedgers(response: Response): ResponseLedgers {
   return ledgers;
 }
 
-// Closing makes every total available. Finish totals with waiting readers or
-// earlier polls so they can release their graphs; leave unread totals lazy.
+// Ending the main stream makes every total available. Finish totals with
+// waiting readers or earlier polls so they can release their graphs; leave
+// unread totals lazy.
 //
 // Even if the stream closes early (due to an abort, an error, Partial
 // Prefetching, etc) we still compute the totals for what was already decoded.
@@ -4870,7 +4872,10 @@ function resolveLedgerTotalsAtClose(response: Response): void {
         const resolvedChunk: ResolvedLedgerChunk<mixed> = chunk as any;
         resolvedChunk.status = RESOLVED_LEDGER;
         resolvedChunk.value = record;
-        resolvedChunk.reason = response;
+        // Only DEV needs the response, to process debug info. Holding it in
+        // production would keep the whole response alive for as long as an
+        // unread total is.
+        resolvedChunk.reason = __DEV__ ? response : null;
         if (resolveListeners !== null) {
           initializeLedgerChunk(resolvedChunk);
           wakeChunkIfInitialized(
@@ -4899,7 +4904,7 @@ function initializeLedgerChunk<T>(chunk: ResolvedLedgerChunk<T>): void {
   initializedChunk.status = INITIALIZED;
   initializedChunk.value = total;
   initializedChunk.reason = null;
-  if (__DEV__) {
+  if (__DEV__ && response !== null) {
     processChunkDebugInfo(response, initializedChunk, total);
   }
 }
@@ -4943,6 +4948,7 @@ function resolveLedgerTotal(response: Response, id: number, row: string): void {
     graph: ledgers,
     cell: null,
     visitedUnits: null,
+    entries: null,
   };
   ledgers.totals.set(id, record);
   // Marked so a server serializing this total into its own response forwards
@@ -4966,6 +4972,7 @@ function getOrCreateUnit(ledgers: ResponseLedgers, id: number): UnitRecord {
       references: null,
       isQueued: false,
       nextDirty: null,
+      newEntries: null,
     };
     ledgers.units.set(id, unit);
   }
@@ -5072,8 +5079,28 @@ function resolveLedgerDelta(response: Response, id: number, row: string): void {
     }
     default: {
       const entries: Array<mixed> = delta[1];
+      const state = cell.state;
+      // A queued unit records its new entries for the totals that already
+      // visited it.
+      let added: void | Array<mixed>;
+      if (unit.isQueued) {
+        let newEntries = unit.newEntries;
+        if (newEntries === null) {
+          unit.newEntries = newEntries = new Map();
+        }
+        added = newEntries.get(type);
+        if (added === undefined) {
+          newEntries.set(type, (added = []));
+        }
+      }
       for (let i = 0; i < entries.length; i++) {
-        cell.state.add(entries[i]);
+        const entry = entries[i];
+        if (added === undefined) {
+          state.add(entry);
+        } else if (!state.has(entry)) {
+          state.add(entry);
+          added.push(entry);
+        }
       }
     }
   }
@@ -6898,6 +6925,16 @@ function reviveModel(
     }
   }
   return value;
+}
+
+// Ledger rows only arrive on the main stream, so its totals are final once it
+// ends, even if a separate debug channel is still open. Entry points that read
+// a debug channel call this when the main stream ends; close() calls it too.
+export function resolveLedgerTotals(weakResponse: WeakResponse): void {
+  if (hasGCedResponse(weakResponse)) {
+    return;
+  }
+  resolveLedgerTotalsAtClose(unwrapWeakResponse(weakResponse));
 }
 
 export function close(weakResponse: WeakResponse): void {

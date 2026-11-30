@@ -618,11 +618,13 @@ type Unit = {
 };
 
 // A source total, the unit carrying its entries into this response, and what
-// has been emitted so far.
+// has been emitted so far: a scalar cell, or a position in the source's Set
+// entries.
 type ForwardedTotal = {
   source: LedgerTotalRecord,
   carrier: Unit,
   emitted: LedgerCell,
+  emittedEntries: number,
 };
 
 type RequestLedgers = {
@@ -760,6 +762,20 @@ const {
 function throwTaintViolation(message: string) {
   // eslint-disable-next-line react-internal/prod-error-codes
   throw new Error(message);
+}
+
+function throwIfTaintedObject(value: Object) {
+  const tainted = TaintRegistryObjects.get(value);
+  if (tainted !== undefined) {
+    throwTaintViolation(tainted);
+  }
+}
+
+function throwIfTaintedValue(value: string | bigint) {
+  const tainted = TaintRegistryValues.get(value);
+  if (tainted !== undefined) {
+    throwTaintViolation(tainted.message);
+  }
 }
 
 function cleanupTaintQueue(request: Request): void {
@@ -1262,6 +1278,11 @@ export function addToLedger(type: Ledger<empty>, entry: mixed): void {
   if (unit === null) {
     // Ledger writes outside a Flight render are ignored.
     return;
+  }
+  if (enableTaint && (typeof entry === 'string' || typeof entry === 'bigint')) {
+    // Throw to the writer, the way a tainted prop errors the component that
+    // renders it. Completion checks again before the entry is emitted.
+    throwIfTaintedValue(entry);
   }
   writeLedgerEntry(unit, type, entry);
 }
@@ -5286,10 +5307,7 @@ function renderModelDestructive(
     }
 
     if (enableTaint) {
-      const tainted = TaintRegistryObjects.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted);
-      }
+      throwIfTaintedObject(value);
     }
 
     const writtenObjects = request.writtenObjects;
@@ -5547,10 +5565,7 @@ function renderModelDestructive(
 
   if (typeof value === 'string') {
     if (enableTaint) {
-      const tainted = TaintRegistryValues.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted.message);
-      }
+      throwIfTaintedValue(value);
     }
     serializedSize += value.length;
     // TODO: Maybe too clever. If we support URL there's no similar trick.
@@ -5615,10 +5630,7 @@ function renderModelDestructive(
     }
 
     if (enableTaint) {
-      const tainted = TaintRegistryObjects.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted);
-      }
+      throwIfTaintedObject(value);
     }
 
     if (isOpaqueTemporaryReference(value)) {
@@ -5688,10 +5700,7 @@ function renderModelDestructive(
 
   if (typeof value === 'bigint') {
     if (enableTaint) {
-      const tainted = TaintRegistryValues.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted.message);
-      }
+      throwIfTaintedValue(value);
     }
     return serializeBigInt(value);
   }
@@ -6330,10 +6339,16 @@ function ensureLedgerTotalDeclared(
 function serializeLedgerEntry(entry: mixed): LedgerEntryWireForm {
   switch (typeof entry) {
     case 'string':
+      if (enableTaint) {
+        throwIfTaintedValue(entry);
+      }
       return escapeStringValue(entry);
     case 'number':
       return serializeNumber(entry);
     case 'bigint':
+      if (enableTaint) {
+        throwIfTaintedValue(entry);
+      }
       return serializeBigInt(entry);
     case 'symbol': {
       const name = Symbol.keyFor(entry);
@@ -6478,14 +6493,20 @@ function completeForwardedLedgerTotal(forwarded: ForwardedTotal): void {
       }
       break;
     }
-    default:
+    default: {
+      // Set entries are only ever appended, so resume after the last one this
+      // destination emitted instead of scanning the whole total each time.
+      let entries = source.entries;
+      if (entries === null) {
+        source.entries = entries = Array.from(reduced.state);
+      }
       // These writes accumulate in the carrier's dirty cell. Completion emits
       // all new Set entries together in one Ledger row.
-      reduced.state.forEach(entry => {
-        if (accumulateLedgerEntry(emitted, entry)) {
-          writeLedgerEntry(carrier, source.type, entry);
-        }
-      });
+      for (let i = forwarded.emittedEntries; i < entries.length; i++) {
+        writeLedgerEntry(carrier, source.type, entries[i]);
+      }
+      forwarded.emittedEntries = entries.length;
+    }
   }
 }
 
@@ -6518,19 +6539,29 @@ function completeLedgerWork(request: Request): void {
     }
   }
   const dirtyUnits = ledgers.dirtyUnits;
-  for (let i = 0; i < dirtyUnits.length; i++) {
-    const unit = dirtyUnits[i];
-    declareUnit(request, unit);
-    const dirtyDeltas = unit.dirtyDeltas;
-    if (dirtyDeltas !== null) {
-      emitLedgerDeltas(request, ledgers, unit, dirtyDeltas);
-      unit.dirtyDeltas = null;
+  try {
+    for (let i = 0; i < dirtyUnits.length; i++) {
+      const unit = dirtyUnits[i];
+      declareUnit(request, unit);
+      const dirtyDeltas = unit.dirtyDeltas;
+      if (dirtyDeltas !== null) {
+        emitLedgerDeltas(request, ledgers, unit, dirtyDeltas);
+        unit.dirtyDeltas = null;
+      }
+      const dirtyReferences = unit.dirtyReferences;
+      if (dirtyReferences !== null) {
+        emitUnitReferences(request, unit, dirtyReferences);
+        unit.dirtyReferences = null;
+      }
     }
-    const dirtyReferences = unit.dirtyReferences;
-    if (dirtyReferences !== null) {
-      emitUnitReferences(request, unit, dirtyReferences);
-      unit.dirtyReferences = null;
-    }
+  } catch (error) {
+    // A forwarded entry, or a value tainted after it was written. Completion
+    // runs outside any task, and many of its callers can't handle a throw, so
+    // fail the request here.
+    dirtyUnits.length = 0;
+    logRecoverableError(request, error, null);
+    fatalError(request, error);
+    return;
   }
   dirtyUnits.length = 0;
 }
@@ -6539,6 +6570,10 @@ function serializeLedgerTotal(
   request: Request,
   total: LedgerTotal | DecodedLedgerTotal,
 ): ReactJSONValue {
+  if (enableTaint) {
+    // Totals are serialized before the model path's object taint check.
+    throwIfTaintedObject(total);
+  }
   // Decoded totals forward work from their source response. Fresh handles
   // describe a capture in this response, even if another response used them.
   const decoded: DecodedLedgerTotal = total as any;
@@ -6572,6 +6607,7 @@ function serializeLedgerTotal(
     source,
     carrier: unit,
     emitted: createLedgerCell(source.type),
+    emittedEntries: 0,
   });
   const reference = '$y' + id.toString(16);
   // Keep identity after the source closes and active forwarding is discarded.
@@ -7939,10 +7975,7 @@ function emitChunk(
   // $FlowFixMe[invalid-compare]
   if (typeof value === 'string' && byteLengthOfChunk !== null) {
     if (enableTaint) {
-      const tainted = TaintRegistryValues.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted.message);
-      }
+      throwIfTaintedValue(value);
     }
     emitTextChunk(request, id, value, false);
     return;

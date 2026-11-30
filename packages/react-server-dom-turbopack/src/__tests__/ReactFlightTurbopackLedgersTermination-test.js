@@ -91,6 +91,52 @@ describe('ReactFlightTurbopackLedgersTermination', () => {
     expect(await result.mask).toBe(PAGE);
   });
 
+  // @gate enableFlightLedgers
+  it('resolves totals when the main stream ends, while a debug channel is still open', async () => {
+    const Mask = ReactServer.createMaskLedger();
+    const PAGE = 0b1;
+
+    function Page() {
+      ReactServer.addToLedger(Mask, PAGE);
+      return 'page';
+    }
+
+    function App() {
+      const captured = ReactServer.captureLedgers(<Page />, [Mask]);
+      return {page: captured.data, mask: captured.ledgers[0]};
+    }
+
+    // The client gets the debug rows, but the debug channel stays open until
+    // the end of the test.
+    const debugReadable = new Stream.PassThrough();
+    const {pipe} = await serverAct(() =>
+      ReactServerDOMServer.renderToPipeableStream(<App />, turbopackMap, {
+        debugChannel: new Stream.Writable({
+          write(chunk, encoding, callback) {
+            debugReadable.write(chunk, callback);
+          },
+        }),
+      }),
+    );
+    const readable = new Stream.PassThrough();
+    const ended = new Promise(resolve => readable.once('end', resolve));
+    pipe(readable);
+    const result = await ReactServerDOMClient.createFromNodeStream(
+      readable,
+      serverConsumerManifest,
+      {debugChannel: debugReadable},
+    );
+    await ended;
+
+    let mask;
+    result.mask.then(value => {
+      mask = value;
+    });
+    await serverAct(() => {});
+    expect(mask).toBe(PAGE);
+    debugReadable.end();
+  });
+
   // An abort ends the response with what was written before the cut, and
   // every ledger total resolves to just those writes.
   // @gate enableFlightLedgers
