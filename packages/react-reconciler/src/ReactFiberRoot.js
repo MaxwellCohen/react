@@ -34,6 +34,7 @@ import {
   enableViewTransition,
   enableGestureTransition,
   enableDefaultTransitionIndicator,
+  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import {initializeUpdateQueue} from './ReactFiberClassUpdateQueue';
 import {ConcurrentRoot} from './ReactRootTags';
@@ -71,8 +72,10 @@ function FiberRootNode(
   this.expirationTimes = createLaneMap(NoTimestamp);
 
   this.pendingLanes = NoLanes;
-  this._suspendedMounts = null;
-  this.suspendedMountsLanes = NoLanes;
+  if (enableSuspendedMemoReuse) {
+    this._suspendedMounts = null;
+    this.suspendedMountsLanes = NoLanes;
+  }
   this.suspendedLanes = NoLanes;
   this.pingedLanes = NoLanes;
   this.warmLanes = NoLanes;

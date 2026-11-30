@@ -692,8 +692,10 @@ function finishRenderingHooks<Props, SecondArg>(
   renderLanes = NoLanes;
   currentlyRenderingFiber = null as any;
 
-  nextReusableHook = null;
-  reusableHook = null;
+  if (enableSuspendedMemoReuse) {
+    nextReusableHook = null;
+    reusableHook = null;
+  }
   currentHook = null;
   workInProgressHook = null;
 
@@ -1028,8 +1030,13 @@ function saveSuspendedMounts(
     suspendedMountsCount++;
   } else {
     // Keep mounts from earlier attempts that this attempt didn't reach.
+    const count = mounts.length;
     for (let i = 0; i < prev.length; i++) {
-      if (!mounts.some(m => isSamePath(m.path, prev[i].path))) {
+      let replaced = false;
+      for (let j = 0; j < count && !replaced; j++) {
+        replaced = isSamePath(mounts[j].path, prev[i].path);
+      }
+      if (!replaced) {
         mounts.push(prev[i]);
       }
     }
@@ -1131,8 +1138,10 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   localIdCounter = 0;
   thenableIndexCounter = 0;
   thenableState = null;
-  nextReusableHook = null;
-  reusableHook = null;
+  if (enableSuspendedMemoReuse) {
+    nextReusableHook = null;
+    reusableHook = null;
+  }
 }
 
 function mountWorkInProgressHook(): Hook {
@@ -1153,8 +1162,10 @@ function mountWorkInProgressHook(): Hook {
     // Append to the end of the list
     workInProgressHook = workInProgressHook.next = hook;
   }
-  reusableHook = nextReusableHook;
-  nextReusableHook = nextReusableHook !== null ? nextReusableHook.next : null;
+  if (enableSuspendedMemoReuse) {
+    reusableHook = nextReusableHook;
+    nextReusableHook = nextReusableHook !== null ? nextReusableHook.next : null;
+  }
   return workInProgressHook;
 }
 
@@ -1440,7 +1451,7 @@ function mountReducer<S, I, A>(
 ): [S, Dispatch<A>] {
   const hook = mountWorkInProgressHook();
   let initialState;
-  if (reusableHook !== null) {
+  if (enableSuspendedMemoReuse && reusableHook !== null) {
     initialState = reusableHook.memoizedState;
   } else if (init !== undefined) {
     initialState = init(initialArg);
@@ -2087,7 +2098,7 @@ function forceStoreRerender(fiber: Fiber) {
 
 function mountStateImpl<S>(initialState: (() => S) | S): Hook {
   const hook = mountWorkInProgressHook();
-  if (reusableHook !== null) {
+  if (enableSuspendedMemoReuse && reusableHook !== null) {
     initialState = reusableHook.memoizedState;
   } else if (typeof initialState === 'function') {
     const initialStateInitializer = initialState;
@@ -2798,7 +2809,7 @@ function createEffectInstance(): EffectInstance {
 function mountRef<T>(initialValue: T): {current: T} {
   const hook = mountWorkInProgressHook();
   const ref =
-    reusableHook !== null
+    enableSuspendedMemoReuse && reusableHook !== null
       ? reusableHook.memoizedState
       : {current: initialValue};
   hook.memoizedState = ref;
@@ -3096,13 +3107,15 @@ const updateDebugValue = mountDebugValue;
 function mountCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
   const hook = mountWorkInProgressHook();
   const nextDeps = deps === undefined ? null : deps;
-  const prev = reusableHook !== null ? reusableHook.memoizedState : null;
-  if (
-    isArray(prev) &&
-    nextDeps !== null &&
-    areHookInputsEqual(nextDeps, prev[1])
-  ) {
-    return (hook.memoizedState = prev)[0];
+  if (enableSuspendedMemoReuse && reusableHook !== null) {
+    const prev = reusableHook.memoizedState;
+    if (
+      isArray(prev) &&
+      nextDeps !== null &&
+      areHookInputsEqual(nextDeps, prev[1])
+    ) {
+      return (hook.memoizedState = prev)[0];
+    }
   }
   hook.memoizedState = [callback, nextDeps];
   return callback;
@@ -3128,13 +3141,15 @@ function mountMemo<T>(
 ): T {
   const hook = mountWorkInProgressHook();
   const nextDeps = deps === undefined ? null : deps;
-  const prev = reusableHook !== null ? reusableHook.memoizedState : null;
-  if (
-    isArray(prev) &&
-    nextDeps !== null &&
-    areHookInputsEqual(nextDeps, prev[1])
-  ) {
-    return (hook.memoizedState = prev)[0];
+  if (enableSuspendedMemoReuse && reusableHook !== null) {
+    const prev = reusableHook.memoizedState;
+    if (
+      isArray(prev) &&
+      nextDeps !== null &&
+      areHookInputsEqual(nextDeps, prev[1])
+    ) {
+      return (hook.memoizedState = prev)[0];
+    }
   }
   const nextValue = nextCreate();
   if (shouldDoubleInvokeUserFnsInHooksDEV) {
@@ -3748,7 +3763,7 @@ function mountId(): string {
     }
 
     id += '_';
-  } else if (reusableHook !== null) {
+  } else if (enableSuspendedMemoReuse && reusableHook !== null) {
     id = reusableHook.memoizedState;
   } else {
     // Use a lowercase r prefix for client-generated ids.
