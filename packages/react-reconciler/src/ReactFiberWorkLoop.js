@@ -264,7 +264,8 @@ import {
   resetHooksAfterThrow,
   resetHooksOnUnwind,
   ContextOnlyDispatcher,
-  stashRootSuspendedMounts,
+  collectSuspendedMounts,
+  stashSuspendedMounts,
   releaseSuspendedMounts,
 } from './ReactFiberHooks';
 import {DefaultAsyncDispatcher} from './ReactFiberAsyncDispatcher';
@@ -1409,7 +1410,10 @@ function finishConcurrentRender(
       // until we receive more data.
       if (enableSuspendedMemoReuse) {
         // Let the retry reuse what mounted in this attempt.
-        stashRootSuspendedMounts(root, lanes);
+        stashSuspendedMounts(
+          root,
+          collectSuspendedMounts(root.current.alternate),
+        );
       }
       if (enableProfilerTimer && enableComponentPerformanceTrack) {
         setCurrentTrackFromLanes(lanes);
@@ -3721,12 +3725,8 @@ function commitRoot(
     updatedLanes,
     suspendedRetryLanes,
   );
-  if (
-    enableSuspendedMemoReuse &&
-    (root.pendingLanes & root.suspendedMountsLanes) === NoLanes
-  ) {
+  if (enableSuspendedMemoReuse && root.suspendedLanes === NoLanes) {
     releaseSuspendedMounts(root);
-    root.suspendedMountsLanes = NoLanes;
   }
 
   // Reset this before firing side effects so we can detect recursive updates.

@@ -2314,8 +2314,7 @@ function updateSuspenseComponent(
     showFallback = true;
     workInProgress.flags &= ~DidCapture;
   }
-  // Save what mounted in the attempt we're throwing away, so the retry can
-  // reuse its memoized values.
+  // Save what mounted in the attempt we're throwing away.
   const suspendedMounts =
     enableSuspendedMemoReuse &&
     didSuspend &&
@@ -2406,7 +2405,9 @@ function updateSuspenseComponent(
       }
 
       const next = bailoutOffscreenComponent(null, primaryChildFragment);
-      stashSuspendedMounts(primaryChildFragment, suspendedMounts);
+      if (suspendedMounts !== null) {
+        stashSuspendedMounts(primaryChildFragment.stateNode, suspendedMounts);
+      }
       return next;
     } else if (enableCPUSuspense && nextProps.defer === true) {
       // This is a CPU-bound tree. Skip this tree and show a placeholder to
@@ -2532,7 +2533,9 @@ function updateSuspenseComponent(
         current.child,
         primaryChildFragment,
       );
-      stashSuspendedMounts(primaryChildFragment, suspendedMounts);
+      if (suspendedMounts !== null) {
+        stashSuspendedMounts(primaryChildFragment.stateNode, suspendedMounts);
+      }
       return next;
     } else {
       if (

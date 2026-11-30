@@ -21,7 +21,6 @@ import type {
   Dispatcher,
   HookType,
   MemoCache,
-  SuspendedMount,
 } from './ReactInternalTypes';
 import type {Lanes, Lane} from './ReactFiberLane';
 import type {HookFlags} from './ReactHookEffectTags';
@@ -963,29 +962,17 @@ export function resetHooksAfterThrow(): void {
   ReactSharedInternals.H = ContextOnlyDispatcher;
 }
 
-// When a Suspense boundary switches to its fallback, save the function
-// components that mounted during the abandoned attempt, with their path below
-// the primary Offscreen fiber. They live on the Offscreen instance until the
-// primary content commits.
+// When a Suspense boundary switches to its fallback, or a Transition suspends,
+// save the function components that mounted in the abandoned attempt. They live
+// on the Offscreen instance (or the root) until the content commits, and a
+// remount at the same position starts from their hooks.
 export function collectSuspendedMounts(
-  attempt: Fiber | null,
-): Array<SuspendedMount> | null {
-  if (attempt === null || attempt.tag !== OffscreenComponent) {
-    return null;
-  }
-  const mounts: Array<SuspendedMount> = [];
-  collectMountsInChildren(attempt, [], mounts);
-  return mounts;
-}
-
-function collectMountsInChildren(
-  parent: Fiber,
-  path: Array<mixed>,
-  mounts: Array<SuspendedMount>,
-): void {
+  parent: Fiber | null,
+  mounts: Array<Fiber> = [],
+): Array<Fiber> {
   // Children that still point to another parent were not rendered this attempt.
-  for (let f = parent.child; f !== null && f.return === parent; f = f.sibling) {
-    path.push(f.elementType, f.key, f.index);
+  let f = parent === null ? null : parent.child;
+  for (; f !== null && f.return === parent; f = f.sibling) {
     if (
       f.alternate === null &&
       (f.tag === FunctionComponent ||
@@ -993,37 +980,16 @@ function collectMountsInChildren(
         f.tag === SimpleMemoComponent) &&
       (f.memoizedState !== null || f.updateQueue !== null)
     ) {
-      mounts.push({fiber: f, path: path.slice()});
+      mounts.push(f);
     }
-    collectMountsInChildren(f, path, mounts);
-    path.length -= 3;
+    collectSuspendedMounts(f, mounts);
   }
-}
-
-// A render that suspended without committing, like a Transition, keeps its
-// mounts on the root instead.
-export function stashRootSuspendedMounts(root: FiberRoot, lanes: Lanes): void {
-  const hostRoot = root.current.alternate;
-  if (hostRoot !== null) {
-    const mounts: Array<SuspendedMount> = [];
-    collectMountsInChildren(hostRoot, [], mounts);
-    saveSuspendedMounts(root, mounts);
-    root.suspendedMountsLanes = mergeLanes(root.suspendedMountsLanes, lanes);
-  }
+  return mounts;
 }
 
 export function stashSuspendedMounts(
-  offscreen: Fiber,
-  mounts: Array<SuspendedMount> | null,
-): void {
-  if (mounts !== null) {
-    saveSuspendedMounts(offscreen.stateNode, mounts);
-  }
-}
-
-function saveSuspendedMounts(
   instance: OffscreenInstance | FiberRoot,
-  mounts: Array<SuspendedMount>,
+  mounts: Array<Fiber>,
 ): void {
   const prev = instance._suspendedMounts;
   if (prev == null) {
@@ -1034,7 +1000,7 @@ function saveSuspendedMounts(
     for (let i = 0; i < prev.length; i++) {
       let replaced = false;
       for (let j = 0; j < count && !replaced; j++) {
-        replaced = isSamePath(mounts[j].path, prev[i].path);
+        replaced = isSamePosition(mounts[j], prev[i]);
       }
       if (!replaced) {
         mounts.push(prev[i]);
@@ -1053,51 +1019,43 @@ export function releaseSuspendedMounts(
   }
 }
 
-function isSamePath(a: Array<mixed>, b: Array<mixed>): boolean {
-  return a.length === b.length && a.every((v, i) => v === b[i]);
-}
-
 function findSuspendedMount(fiber: Fiber): Fiber | null {
-  let a = fiber.return;
-  while (a !== null) {
-    const offscreen: Fiber = a;
-    if (
-      (offscreen.tag === OffscreenComponent || offscreen.tag === HostRoot) &&
-      offscreen.stateNode !== null
-    ) {
-      const mounts = (offscreen.stateNode as OffscreenInstance | FiberRoot)
-        ._suspendedMounts;
-      if (mounts != null) {
-        for (let i = 0; i < mounts.length; i++) {
-          if (isAtPath(fiber, offscreen, mounts[i].path)) {
-            return mounts[i].fiber;
-          }
+  for (let a = fiber.return; a !== null; a = a.return) {
+    const holder: Fiber = a;
+    if (holder.tag === OffscreenComponent || holder.tag === HostRoot) {
+      const mounts =
+        holder.stateNode === null ? null : holder.stateNode._suspendedMounts;
+      for (let i = 0; mounts != null && i < mounts.length; i++) {
+        if (isSamePosition(mounts[i], fiber)) {
+          return mounts[i];
         }
       }
     }
-    a = offscreen.return;
   }
   return null;
 }
 
-function isAtPath(fiber: Fiber, root: Fiber, path: Array<mixed>): boolean {
-  let i = path.length;
-  let f: Fiber | null = fiber;
-  while (f !== root) {
-    if (f === null || i === 0) {
-      return false;
-    }
-    i -= 3;
+// Like areSameKeyPath in ReactFiberThenable, except that the two alternating
+// HostRoot fibers of one root count as the same position.
+function isSamePosition(a: Fiber, b: Fiber): boolean {
+  while (a !== b) {
     if (
-      f.elementType !== path[i] ||
-      f.key !== path[i + 1] ||
-      f.index !== path[i + 2]
+      a.elementType !== b.elementType ||
+      a.key !== b.key ||
+      a.index !== b.index
     ) {
       return false;
     }
-    f = f.return;
+    if (a.tag === HostRoot) {
+      return a.stateNode === b.stateNode;
+    }
+    if (a.return === null || b.return === null) {
+      return false;
+    }
+    a = a.return;
+    b = b.return;
   }
-  return i === 0;
+  return true;
 }
 
 export function resetHooksOnUnwind(workInProgress: Fiber): void {
@@ -3104,18 +3062,23 @@ function mountDebugValue<T>(value: T, formatterFn: ?(value: T) => mixed): void {
 
 const updateDebugValue = mountDebugValue;
 
+// The saved [value, deps] of a mounting useMemo or useCallback, if deps match.
+function getReusableMemo(nextDeps: Array<mixed> | null): [any, any] | null {
+  if (enableSuspendedMemoReuse && reusableHook !== null && nextDeps !== null) {
+    const prev = reusableHook.memoizedState;
+    if (isArray(prev) && areHookInputsEqual(nextDeps, prev[1])) {
+      return prev;
+    }
+  }
+  return null;
+}
+
 function mountCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
   const hook = mountWorkInProgressHook();
   const nextDeps = deps === undefined ? null : deps;
-  if (enableSuspendedMemoReuse && reusableHook !== null) {
-    const prev = reusableHook.memoizedState;
-    if (
-      isArray(prev) &&
-      nextDeps !== null &&
-      areHookInputsEqual(nextDeps, prev[1])
-    ) {
-      return (hook.memoizedState = prev)[0];
-    }
+  const prev = getReusableMemo(nextDeps);
+  if (prev !== null) {
+    return (hook.memoizedState = prev)[0];
   }
   hook.memoizedState = [callback, nextDeps];
   return callback;
@@ -3141,15 +3104,9 @@ function mountMemo<T>(
 ): T {
   const hook = mountWorkInProgressHook();
   const nextDeps = deps === undefined ? null : deps;
-  if (enableSuspendedMemoReuse && reusableHook !== null) {
-    const prev = reusableHook.memoizedState;
-    if (
-      isArray(prev) &&
-      nextDeps !== null &&
-      areHookInputsEqual(nextDeps, prev[1])
-    ) {
-      return (hook.memoizedState = prev)[0];
-    }
+  const prev = getReusableMemo(nextDeps);
+  if (prev !== null) {
+    return (hook.memoizedState = prev)[0];
   }
   const nextValue = nextCreate();
   if (shouldDoubleInvokeUserFnsInHooksDEV) {
