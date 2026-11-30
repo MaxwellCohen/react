@@ -69,6 +69,13 @@ function normalizeLedgerEntry(type: Ledger<empty>, entry: mixed): mixed {
       return (entry as any) >>> 0;
     case MIN_LEDGER:
     case MAX_LEDGER:
+      if (typeof entry === 'number' && isNaN(entry)) {
+        throw new Error(
+          'NaN cannot be added to a min or max ledger. NaN compares as ' +
+            'neither smaller nor larger than any number, so the total would ' +
+            'depend on the order of the writes.',
+        );
+      }
       // Normalize -0 to 0.
       return entry === 0 ? 0 : entry;
     default: {
