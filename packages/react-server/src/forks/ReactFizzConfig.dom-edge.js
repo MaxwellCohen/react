@@ -27,5 +27,6 @@ export function captureRequestContext(request: Request): RequestContext {
   if (typeof AsyncLocalStorage.snapshot === 'function') {
     return requestStorage.run(request, () => AsyncLocalStorage.snapshot());
   }
-  return (callback, ...args) => requestStorage.run(request, callback, ...args);
+  return (callback, req, arg) =>
+    requestStorage.run(request, callback, req, arg);
 }

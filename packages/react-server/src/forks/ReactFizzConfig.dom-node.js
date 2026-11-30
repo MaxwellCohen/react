@@ -29,6 +29,9 @@ export function captureRequestContext(request: Request): RequestContext {
     return requestStorage.run(request, () => AsyncLocalStorage.snapshot());
   }
   return requestStorage.run(request, () =>
-    AsyncResource.bind((callback, ...args) => callback(...args)),
+    AsyncResource.bind(
+      <A, R>(callback: (req: Request, arg: A) => R, req: Request, arg: A): R =>
+        callback(req, arg),
+    ),
   );
 }
