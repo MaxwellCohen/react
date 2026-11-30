@@ -62,6 +62,9 @@ type TeeInstance = {
   // Set once reading a wire row threw. The response has errored, and the tee
   // ignores the rest of the render.
   _failed: boolean,
+  // Set once the render has closed or failed. Nothing runs in the server's
+  // context after that, so the response doesn't hold the reader's context.
+  _ended: boolean,
   // How many model rows were built by value, for tests.
   _rowsByValue: number,
 };
@@ -77,6 +80,16 @@ function failTee(tee: TeeInstance, error: mixed): void {
       reportGlobalError(tee._response, error as any);
     } catch (x) {
       // A listener on the response threw. The render doesn't wait on it.
+    }
+    endTee(tee);
+  }
+}
+
+function endTee(tee: TeeInstance): void {
+  if (!tee._ended) {
+    tee._ended = true;
+    if (tee._read) {
+      setReaderContext(tee._response, null);
     }
   }
 }
@@ -243,7 +256,9 @@ function teeClose(flightTee: FlightTee): void {
     close(tee._response);
   } catch (x) {
     failTee(tee, x);
+    return;
   }
+  endTee(tee);
 }
 
 function teeError(flightTee: FlightTee, error: mixed): void {
@@ -286,6 +301,7 @@ export function createTee(response: Response): FlightTee {
     _readerTasks: readerTasks,
     _rows: [],
     _failed: false,
+    _ended: false,
     _rowsByValue: 0,
   };
   setReaderContext(response, task => {
@@ -317,7 +333,9 @@ export function createFromTee<T>(
   tee._retainedResponse = null;
   const readerTasks = tee._readerTasks;
   tee._readerTasks = null;
-  setReaderContext(tee._response, runInReaderContext);
+  if (!tee._ended) {
+    setReaderContext(tee._response, runInReaderContext);
+  }
   if (readerTasks !== null) {
     for (let i = 0; i < readerTasks.length; i++) {
       runInReaderContext(readerTasks[i]);

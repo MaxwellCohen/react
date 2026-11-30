@@ -605,9 +605,10 @@ function RequestInstance(
   }
 }
 
-export type RequestContext = <R>(
-  callback: (...args: any[]) => R,
-  ...args: any[]
+export type RequestContext = <A, R>(
+  callback: (request: Request, arg: A) => R,
+  request: Request,
+  arg: A,
 ) => R;
 
 export function createRequest(
