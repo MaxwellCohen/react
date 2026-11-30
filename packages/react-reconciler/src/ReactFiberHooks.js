@@ -280,6 +280,9 @@ let localIdCounter: number = 0;
 // Counts number of `use`-d thenables
 let thenableIndexCounter: number = 0;
 let thenableState: ThenableState | null = null;
+// Mounts thrown away mid-render. Remounts reuse their memoized values.
+const abandonedMounts: Array<Fiber> = [];
+let nextReusableHook: Hook | null = null;
 
 // Used for ids that are generated completely client-side (i.e. not during
 // hydration). This counter is global, so client ids are not stable across
@@ -523,6 +526,16 @@ export function renderWithHooks<Props, SecondArg>(
   workInProgress.memoizedState = null;
   workInProgress.updateQueue = null;
   workInProgress.lanes = NoLanes;
+  if (current === null && abandonedMounts.length > 0) {
+    const i = abandonedMounts.findIndex(f => isSamePosition(f, workInProgress));
+    if (i !== -1) {
+      const abandoned = abandonedMounts.splice(i, 1)[0];
+      nextReusableHook = abandoned.memoizedState;
+      if ((workInProgress.updateQueue = abandoned.updateQueue) !== null) {
+        resetFunctionComponentUpdateQueue(abandoned.updateQueue as any);
+      }
+    }
+  }
 
   // The following should have already been reset
   // currentHook = null;
@@ -661,6 +674,7 @@ function finishRenderingHooks<Props, SecondArg>(
   renderLanes = NoLanes;
   currentlyRenderingFiber = null as any;
 
+  nextReusableHook = null;
   currentHook = null;
   workInProgressHook = null;
 
@@ -928,7 +942,24 @@ export function resetHooksAfterThrow(): void {
   ReactSharedInternals.H = ContextOnlyDispatcher;
 }
 
+function isSamePosition(a: Fiber | null, b: Fiber | null): boolean {
+  while (a !== b && a !== null && b !== null) {
+    if (a.elementType !== b.elementType || a.index !== b.index) {
+      return false;
+    }
+    a = a.return;
+    b = b.return;
+  }
+  return a === b;
+}
+
 export function resetHooksOnUnwind(workInProgress: Fiber): void {
+  if (
+    workInProgress.alternate === null &&
+    abandonedMounts.push(workInProgress) > 50
+  ) {
+    abandonedMounts.shift();
+  }
   if (didScheduleRenderPhaseUpdate) {
     // There were render phase updates. These are only valid for this render
     // phase, which we are now aborting. Remove the updates from the queues so
@@ -966,6 +997,7 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   localIdCounter = 0;
   thenableIndexCounter = 0;
   thenableState = null;
+  nextReusableHook = null;
 }
 
 function mountWorkInProgressHook(): Hook {
@@ -986,6 +1018,7 @@ function mountWorkInProgressHook(): Hook {
     // Append to the end of the list
     workInProgressHook = workInProgressHook.next = hook;
   }
+  nextReusableHook = nextReusableHook !== null ? nextReusableHook.next : null;
   return workInProgressHook;
 }
 
@@ -2933,8 +2966,12 @@ function mountMemo<T>(
   nextCreate: () => T,
   deps: Array<mixed> | void | null,
 ): T {
+  const p = nextReusableHook !== null ? nextReusableHook.memoizedState : null;
   const hook = mountWorkInProgressHook();
   const nextDeps = deps === undefined ? null : deps;
+  if (isArray(p) && nextDeps !== null && areHookInputsEqual(nextDeps, p[1])) {
+    return (hook.memoizedState = p)[0];
+  }
   const nextValue = nextCreate();
   if (shouldDoubleInvokeUserFnsInHooksDEV) {
     setIsStrictModeForDevtools(true);
@@ -2961,6 +2998,11 @@ function updateMemo<T>(
     if (areHookInputsEqual(nextDeps, prevDeps)) {
       return prevState[0];
     }
+    // Memo hooks don't use baseState; it holds an uncommitted attempt's result.
+    const p = hook.baseState;
+    if (p !== null && areHookInputsEqual(nextDeps, p[1])) {
+      return (hook.memoizedState = p)[0];
+    }
   }
   const nextValue = nextCreate();
   if (shouldDoubleInvokeUserFnsInHooksDEV) {
@@ -2972,6 +3014,9 @@ function updateMemo<T>(
     }
   }
   hook.memoizedState = [nextValue, nextDeps];
+  if (currentHook !== null) {
+    currentHook.baseState = hook.memoizedState;
+  }
   return nextValue;
 }
 

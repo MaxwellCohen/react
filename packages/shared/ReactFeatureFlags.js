@@ -133,7 +133,7 @@ export const enableSuspenseAvoidThisFallback: boolean = false;
 export const enableCPUSuspense = __EXPERIMENTAL__;
 
 // Test this at Meta before enabling.
-export const enableNoCloningMemoCache: boolean = false;
+export const enableNoCloningMemoCache: boolean = true;
 
 // Test in www before enabling in open source.
 // Enables DOM-server to stream its instruction set as data-attributes
