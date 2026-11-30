@@ -947,15 +947,27 @@ export function resetHooksAfterThrow(): void {
   ReactSharedInternals.H = ContextOnlyDispatcher;
 }
 
-function isSamePosition(a: Fiber | null, b: Fiber | null): boolean {
-  while (a !== b && a !== null && b !== null) {
-    if (a.elementType !== b.elementType || a.index !== b.index) {
+// Like areSameKeyPath in ReactFiberThenable, except that the two alternating
+// HostRoot fibers of one root count as the same position.
+function isSamePosition(a: Fiber, b: Fiber): boolean {
+  while (a !== b) {
+    if (
+      a.elementType !== b.elementType ||
+      a.key !== b.key ||
+      a.index !== b.index
+    ) {
+      return false;
+    }
+    if (a.tag === HostRoot) {
+      return a.stateNode === b.stateNode;
+    }
+    if (a.return === null || b.return === null) {
       return false;
     }
     a = a.return;
     b = b.return;
   }
-  return a === b;
+  return true;
 }
 
 export function resetHooksOnUnwind(workInProgress: Fiber): void {

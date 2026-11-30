@@ -13,6 +13,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      # Closure Compiler needs the same Java as runtime_build_and_test.yml.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 11.0.22
       - uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
