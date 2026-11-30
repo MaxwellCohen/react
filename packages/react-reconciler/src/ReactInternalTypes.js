@@ -211,6 +211,11 @@ export type Fiber = {
   _debugHookTypes?: Array<HookType> | null,
 };
 
+// A function component that mounted in a render attempt that was thrown away
+// because it suspended, and its path (elementType, key, index per level) below
+// the Offscreen or HostRoot fiber that saved it.
+export type SuspendedMount = {fiber: Fiber, path: Array<mixed>};
+
 type BaseFiberRootProperties = {
   // The type of root (legacy, batched, concurrent, etc.)
   tag: RootTag,
@@ -247,6 +252,9 @@ type BaseFiberRootProperties = {
   hiddenUpdates: LaneMap<Array<ConcurrentUpdate> | null>,
 
   pendingLanes: Lanes,
+  // Mounts from a render that suspended without committing, and its lanes.
+  _suspendedMounts?: Array<SuspendedMount> | null,
+  suspendedMountsLanes: Lanes,
   suspendedLanes: Lanes,
   pingedLanes: Lanes,
   warmLanes: Lanes,

@@ -71,6 +71,8 @@ function FiberRootNode(
   this.expirationTimes = createLaneMap(NoTimestamp);
 
   this.pendingLanes = NoLanes;
+  this._suspendedMounts = null;
+  this.suspendedMountsLanes = NoLanes;
   this.suspendedLanes = NoLanes;
   this.pingedLanes = NoLanes;
   this.warmLanes = NoLanes;

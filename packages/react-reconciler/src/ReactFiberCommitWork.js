@@ -29,6 +29,7 @@ import type {ActivityState} from './ReactFiberActivityComponent';
 import type {SuspenseState, RetryQueue} from './ReactFiberSuspenseComponent';
 import type {UpdateQueue} from './ReactFiberClassUpdateQueue';
 import type {FunctionComponentUpdateQueue} from './ReactFiberHooks';
+import {releaseSuspendedMounts} from './ReactFiberHooks';
 import type {Wakeable, ViewTransitionProps} from 'shared/ReactTypes';
 import type {
   OffscreenState,
@@ -57,6 +58,7 @@ import {
   enableComponentPerformanceTrack,
   enableViewTransition,
   enableDefaultTransitionIndicator,
+  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import {
   FunctionComponent,
@@ -2524,6 +2526,11 @@ function commitMutationEffectsOnFiber(
       }
 
       commitReconciliationEffects(finishedWork, lanes);
+
+      if (enableSuspendedMemoReuse && !isHidden) {
+        // The primary content committed, so the saved suspended mounts are done.
+        releaseSuspendedMounts(finishedWork.stateNode);
+      }
 
       if (flags & Visibility) {
         const offscreenInstance: OffscreenInstance = finishedWork.stateNode;

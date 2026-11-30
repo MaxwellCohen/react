@@ -21,6 +21,7 @@ import type {
   Dispatcher,
   HookType,
   MemoCache,
+  SuspendedMount,
 } from './ReactInternalTypes';
 import type {Lanes, Lane} from './ReactFiberLane';
 import type {HookFlags} from './ReactHookEffectTags';
@@ -75,7 +76,15 @@ import {
   higherEventPriority,
 } from './ReactEventPriorities';
 import {readContext, checkIfContextChanged} from './ReactFiberNewContext';
-import {HostRoot, CacheComponent, HostComponent} from './ReactWorkTags';
+import {
+  HostRoot,
+  CacheComponent,
+  HostComponent,
+  FunctionComponent,
+  ForwardRef,
+  SimpleMemoComponent,
+  OffscreenComponent,
+} from './ReactWorkTags';
 import {
   LayoutStatic as LayoutStaticEffect,
   Passive as PassiveEffect,
@@ -145,6 +154,7 @@ import {
   SuspenseActionException,
 } from './ReactFiberThenable';
 import type {ThenableState} from './ReactFiberThenable';
+import type {OffscreenInstance} from './ReactFiberOffscreenComponent';
 import type {Transition} from 'react/src/ReactStartTransition';
 import {
   peekEntangledActionLane,
@@ -281,9 +291,11 @@ let localIdCounter: number = 0;
 // Counts number of `use`-d thenables
 let thenableIndexCounter: number = 0;
 let thenableState: ThenableState | null = null;
-// Mounts thrown away mid-render. Remounts reuse their memoized values.
-const abandonedMounts: Array<Fiber> = [];
+// The hook list of a mount that a Suspense boundary threw away, which the
+// remount reads memoized values from.
 let nextReusableHook: Hook | null = null;
+// Number of Offscreen instances holding suspended mounts.
+let suspendedMountsCount: number = 0;
 
 // Used for ids that are generated completely client-side (i.e. not during
 // hydration). This counter is global, so client ids are not stable across
@@ -530,11 +542,10 @@ export function renderWithHooks<Props, SecondArg>(
   if (
     enableSuspendedMemoReuse &&
     current === null &&
-    abandonedMounts.length > 0
+    suspendedMountsCount > 0
   ) {
-    const i = abandonedMounts.findIndex(f => isSamePosition(f, workInProgress));
-    if (i !== -1) {
-      const abandoned = abandonedMounts.splice(i, 1)[0];
+    const abandoned = findSuspendedMount(workInProgress);
+    if (abandoned !== null) {
       nextReusableHook = abandoned.memoizedState;
       if ((workInProgress.updateQueue = abandoned.updateQueue) !== null) {
         resetFunctionComponentUpdateQueue(abandoned.updateQueue as any);
@@ -947,37 +958,139 @@ export function resetHooksAfterThrow(): void {
   ReactSharedInternals.H = ContextOnlyDispatcher;
 }
 
-// Like areSameKeyPath in ReactFiberThenable, except that the two alternating
-// HostRoot fibers of one root count as the same position.
-function isSamePosition(a: Fiber, b: Fiber): boolean {
-  while (a !== b) {
+// When a Suspense boundary switches to its fallback, save the function
+// components that mounted during the abandoned attempt, with their path below
+// the primary Offscreen fiber. They live on the Offscreen instance until the
+// primary content commits.
+export function collectSuspendedMounts(
+  attempt: Fiber | null,
+): Array<SuspendedMount> | null {
+  if (attempt === null || attempt.tag !== OffscreenComponent) {
+    return null;
+  }
+  const mounts: Array<SuspendedMount> = [];
+  collectMountsInChildren(attempt, [], mounts);
+  return mounts;
+}
+
+function collectMountsInChildren(
+  parent: Fiber,
+  path: Array<mixed>,
+  mounts: Array<SuspendedMount>,
+): void {
+  // Children that still point to another parent were not rendered this attempt.
+  for (let f = parent.child; f !== null && f.return === parent; f = f.sibling) {
+    path.push(f.elementType, f.key, f.index);
     if (
-      a.elementType !== b.elementType ||
-      a.key !== b.key ||
-      a.index !== b.index
+      f.alternate === null &&
+      (f.tag === FunctionComponent ||
+        f.tag === ForwardRef ||
+        f.tag === SimpleMemoComponent) &&
+      (f.memoizedState !== null || f.updateQueue !== null)
+    ) {
+      mounts.push({fiber: f, path: path.slice()});
+    }
+    collectMountsInChildren(f, path, mounts);
+    path.length -= 3;
+  }
+}
+
+// A render that suspended without committing, like a Transition, keeps its
+// mounts on the root instead.
+export function stashRootSuspendedMounts(root: FiberRoot, lanes: Lanes): void {
+  const hostRoot = root.current.alternate;
+  if (hostRoot !== null) {
+    const mounts: Array<SuspendedMount> = [];
+    collectMountsInChildren(hostRoot, [], mounts);
+    saveSuspendedMounts(root, mounts);
+    root.suspendedMountsLanes = mergeLanes(root.suspendedMountsLanes, lanes);
+  }
+}
+
+export function stashSuspendedMounts(
+  offscreen: Fiber,
+  mounts: Array<SuspendedMount> | null,
+): void {
+  if (mounts !== null) {
+    saveSuspendedMounts(offscreen.stateNode, mounts);
+  }
+}
+
+function saveSuspendedMounts(
+  instance: OffscreenInstance | FiberRoot,
+  mounts: Array<SuspendedMount>,
+): void {
+  const prev = instance._suspendedMounts;
+  if (prev == null) {
+    suspendedMountsCount++;
+  } else {
+    // Keep mounts from earlier attempts that this attempt didn't reach.
+    for (let i = 0; i < prev.length; i++) {
+      if (!mounts.some(m => isSamePath(m.path, prev[i].path))) {
+        mounts.push(prev[i]);
+      }
+    }
+  }
+  instance._suspendedMounts = mounts;
+}
+
+export function releaseSuspendedMounts(
+  instance: OffscreenInstance | FiberRoot,
+): void {
+  if (instance._suspendedMounts != null) {
+    instance._suspendedMounts = null;
+    suspendedMountsCount--;
+  }
+}
+
+function isSamePath(a: Array<mixed>, b: Array<mixed>): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function findSuspendedMount(fiber: Fiber): Fiber | null {
+  let a = fiber.return;
+  while (a !== null) {
+    const offscreen: Fiber = a;
+    if (
+      (offscreen.tag === OffscreenComponent || offscreen.tag === HostRoot) &&
+      offscreen.stateNode !== null
+    ) {
+      const mounts = (offscreen.stateNode as OffscreenInstance | FiberRoot)
+        ._suspendedMounts;
+      if (mounts != null) {
+        for (let i = 0; i < mounts.length; i++) {
+          if (isAtPath(fiber, offscreen, mounts[i].path)) {
+            return mounts[i].fiber;
+          }
+        }
+      }
+    }
+    a = offscreen.return;
+  }
+  return null;
+}
+
+function isAtPath(fiber: Fiber, root: Fiber, path: Array<mixed>): boolean {
+  let i = path.length;
+  let f: Fiber | null = fiber;
+  while (f !== root) {
+    if (f === null || i === 0) {
+      return false;
+    }
+    i -= 3;
+    if (
+      f.elementType !== path[i] ||
+      f.key !== path[i + 1] ||
+      f.index !== path[i + 2]
     ) {
       return false;
     }
-    if (a.tag === HostRoot) {
-      return a.stateNode === b.stateNode;
-    }
-    if (a.return === null || b.return === null) {
-      return false;
-    }
-    a = a.return;
-    b = b.return;
+    f = f.return;
   }
-  return true;
+  return i === 0;
 }
 
 export function resetHooksOnUnwind(workInProgress: Fiber): void {
-  if (
-    enableSuspendedMemoReuse &&
-    workInProgress.alternate === null &&
-    abandonedMounts.push(workInProgress) > 50
-  ) {
-    abandonedMounts.shift();
-  }
   if (didScheduleRenderPhaseUpdate) {
     // There were render phase updates. These are only valid for this render
     // phase, which we are now aborting. Remove the updates from the queues so

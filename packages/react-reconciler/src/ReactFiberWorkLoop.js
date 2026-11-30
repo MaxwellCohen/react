@@ -58,6 +58,7 @@ import {
   enableViewTransition,
   enableGestureTransition,
   enableDefaultTransitionIndicator,
+  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import {resetOwnerStackLimit} from 'shared/ReactOwnerStackReset';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
@@ -263,6 +264,8 @@ import {
   resetHooksAfterThrow,
   resetHooksOnUnwind,
   ContextOnlyDispatcher,
+  stashRootSuspendedMounts,
+  releaseSuspendedMounts,
 } from './ReactFiberHooks';
 import {DefaultAsyncDispatcher} from './ReactFiberAsyncDispatcher';
 import {
@@ -1404,6 +1407,10 @@ function finishConcurrentRender(
       // This is a transition, so we should exit without committing a
       // placeholder and without scheduling a timeout. Delay indefinitely
       // until we receive more data.
+      if (enableSuspendedMemoReuse) {
+        // Let the retry reuse what mounted in this attempt.
+        stashRootSuspendedMounts(root, lanes);
+      }
       if (enableProfilerTimer && enableComponentPerformanceTrack) {
         setCurrentTrackFromLanes(lanes);
         logSuspendedRenderPhase(
@@ -3714,6 +3721,13 @@ function commitRoot(
     updatedLanes,
     suspendedRetryLanes,
   );
+  if (
+    enableSuspendedMemoReuse &&
+    (root.pendingLanes & root.suspendedMountsLanes) === NoLanes
+  ) {
+    releaseSuspendedMounts(root);
+    root.suspendedMountsLanes = NoLanes;
+  }
 
   // Reset this before firing side effects so we can detect recursive updates.
   didIncludeCommitPhaseUpdate = false;
