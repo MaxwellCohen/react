@@ -34,7 +34,7 @@ let mockOnAttachTee = null;
 // A tee reads one Flight render in the same process. Each test reads the same
 // model through the tee and through the bytes, and compares what Fizz renders.
 describe('ReactFlightTurbopackDOMTee', () => {
-  beforeEach(() => {
+  function loadModules() {
     jest.resetModules();
 
     patchSetImmediate();
@@ -90,7 +90,9 @@ describe('ReactFlightTurbopackDOMTee', () => {
     ReactDOMFizzStatic = require('react-dom/static.node');
     ReactServerDOMClient = require('react-server-dom-turbopack/client');
     Stream = require('stream');
-  });
+  }
+
+  beforeEach(loadModules);
 
   const manifest = () => ({
     moduleMap: null,
@@ -247,6 +249,68 @@ describe('ReactFlightTurbopackDOMTee', () => {
     expect(Object.getPrototypeOf(fromTee.map)).toBe(Map.prototype);
     expect(Object.getPrototypeOf(fromTee.set)).toBe(Set.prototype);
     expect(fromTee.text).toBe('$escaped');
+  });
+
+  // @gate enableFlightTee
+  it('fills in an element whose props were written earlier in the row', async () => {
+    function readElement(node) {
+      // An element that waited on a reference is wrapped in a lazy.
+      return node._payload !== undefined ? node._payload.value : node;
+    }
+    const element = ReactServer.createElement('div', {a: 1});
+    const {fromTee, fromBytes} = await readTeeAndBytes({
+      props: element.props,
+      element,
+    });
+    expect(readElement(fromBytes.element).props).toBe(fromBytes.props);
+    expect(readElement(fromTee.element).props).toBe(fromTee.props);
+    expect(fromTee.props).toEqual({a: 1});
+  });
+
+  // @gate enableFlightTee && enableFlightLedgers
+  it('reads the same Ledger totals as the bytes', async () => {
+    const ledgers = [
+      ReactServer.createBitLedger(),
+      ReactServer.createMaskLedger(),
+      ReactServer.createMinLedger(),
+      ReactServer.createMaxLedger(),
+      ReactServer.createSetLedger(),
+    ];
+    function Page() {
+      ReactServer.addToLedger(ledgers[1], 1);
+      ReactServer.addToLedger(ledgers[2], 60);
+      ReactServer.addToLedger(ledgers[4], 'shell');
+      // Some entries are added after the shell, in a later row.
+      return ReactServer.createElement(
+        'div',
+        null,
+        Promise.resolve().then(() => {
+          ReactServer.addToLedger(ledgers[0]);
+          ReactServer.addToLedger(ledgers[1], 2);
+          ReactServer.addToLedger(ledgers[3], 40);
+          ReactServer.addToLedger(ledgers[4], 'late');
+          return 'done';
+        }),
+      );
+    }
+    function App() {
+      return {
+        page: ReactServer.captureLedgers(
+          ReactServer.createElement(Page),
+          ledgers,
+        ),
+        empty: ReactServer.captureLedgers(null, ledgers),
+      };
+    }
+    const {fromTee, fromBytes} = await readTeeAndBytes(
+      ReactServer.createElement(App),
+    );
+    const expected = [true, 3, 60, 40, new Set(['shell', 'late'])];
+    expect(await Promise.all(fromBytes.page.ledgers)).toEqual(expected);
+    expect(await Promise.all(fromTee.page.ledgers)).toEqual(expected);
+    expect(await Promise.all(fromTee.empty.ledgers)).toEqual(
+      await Promise.all(fromBytes.empty.ledgers),
+    );
   });
 
   // @gate enableFlightTee
@@ -831,8 +895,14 @@ describe('ReactFlightTurbopackDOMTee', () => {
       return React.createElement('i', null, label);
     }
     const ReadStoreReference = clientExports(ReadStore);
+    let resolveData;
     async function AsyncChild() {
-      await Promise.resolve();
+      // Resolves after Fizz has suspended on this row, so Fizz renders it in
+      // a retry after a ping. Through the tee, the ping comes from inside the
+      // RSC render, and the retry still runs in Fizz's own context.
+      await new Promise(resolve => {
+        resolveData = resolve;
+      });
       return ReactServer.createElement(ReadStoreReference, {label: 'async'});
     }
     function App() {
@@ -862,6 +932,8 @@ describe('ReactFlightTurbopackDOMTee', () => {
           ),
         );
       });
+      expect(seen).toEqual(['sync:ssr']);
+      await serverAct(() => resolveData());
       const html = await readResult(ssrStream);
       return {html, seen: seen.slice().sort()};
     }
@@ -1011,6 +1083,35 @@ describe('ReactFlightTurbopackDOMTee', () => {
     expect(fromTee).toBe(fromBytes);
   });
 
+  // A prerender's rows are written once its prelude is read, which here is
+  // after the tee's reader has changed the typed arrays it read.
+  // @gate enableFlightTee
+  it('gives the reader its own copy of binary rows', async () => {
+    const tee = ReactServerDOMClient.createTee(manifest());
+    let preludePromise;
+    await serverAct(() => {
+      preludePromise = ReactServerDOMStaticServer.prerenderToNodeStream(
+        {
+          bytes: new Uint8Array([1, 2, 3]),
+          buffer: new Uint8Array([4, 5, 6]).buffer,
+        },
+        turbopackMap,
+        {tee},
+      );
+    });
+    const fromTee = await ReactServerDOMClient.createFromTee(tee);
+    fromTee.bytes[0] = 0;
+    new Uint8Array(fromTee.buffer)[0] = 0;
+
+    const {prelude} = await preludePromise;
+    const fromBytes = await ReactServerDOMClient.createFromNodeStream(
+      prelude,
+      manifest(),
+    );
+    expect(Array.from(fromBytes.bytes)).toEqual([1, 2, 3]);
+    expect(Array.from(new Uint8Array(fromBytes.buffer))).toEqual([4, 5, 6]);
+  });
+
   // @gate enableFlightTee
   it('closes when a halted prerender has emitted every row, before its prelude is read', async () => {
     const never = new Promise(() => {});
@@ -1093,6 +1194,244 @@ describe('ReactFlightTurbopackDOMTee', () => {
     const fromTee = await prerender(true);
     expect(fromBytes).toContain('child');
     expect(fromTee).toBe(fromBytes);
+  });
+
+  // @gate enableFlightTee
+  it('replays a console log once', async () => {
+    const mockConsoleLog = spyOnDevAndProd(console, 'log').mockImplementation(
+      () => {},
+    );
+    // The server patches the console when it loads, so load it again on top
+    // of the mock.
+    loadModules();
+
+    function App() {
+      console.log('hello');
+      return 'hi';
+    }
+    async function render(useTee) {
+      mockConsoleLog.mockClear();
+      let flight;
+      await serverAct(() => {
+        flight = startFlight(ReactServer.createElement(App), useTee, {
+          tee: {replayConsoleLogs: true},
+        });
+        flight.read();
+      });
+      expect(await flight.read()).toBe('hi');
+      // A replayed log has a badge in front of the message.
+      return mockConsoleLog.mock.calls.filter(
+        args => typeof args[0] === 'string' && args[0].endsWith('hello'),
+      ).length;
+    }
+    const fromBytes = await render(false);
+    // The Server Component's own log, and in DEV its replay.
+    expect(fromBytes).toBe(__DEV__ ? 2 : 1);
+    expect(await render(true)).toBe(fromBytes);
+  });
+
+  // @gate enableFlightTee
+  it('records a log made while serializing another log', async () => {
+    const mockConsoleLog = spyOnDevAndProd(console, 'log').mockImplementation(
+      () => {},
+    );
+    loadModules();
+
+    function App() {
+      console.log({
+        label: 'outer',
+        get inner() {
+          console.log('inner log');
+          return 1;
+        },
+      });
+      return 'hi';
+    }
+    async function render(useTee) {
+      mockConsoleLog.mockClear();
+      let flight;
+      await serverAct(() => {
+        flight = startFlight(ReactServer.createElement(App), useTee, {
+          tee: {replayConsoleLogs: true},
+        });
+        flight.read();
+      });
+      expect(await flight.read()).toBe('hi');
+      return mockConsoleLog.mock.calls.filter(
+        args => typeof args[0] === 'string' && args[0].endsWith('inner log'),
+      ).length;
+    }
+    const fromBytes = await render(false);
+    if (__DEV__) {
+      // Serializing the outer log reads the getter, which logs too.
+      expect(fromBytes).toBeGreaterThan(0);
+    }
+    expect(await render(true)).toBe(fromBytes);
+  });
+
+  // While the tee's reader replays one request's log, a log from another
+  // request is still recorded into that request's own stream.
+  // @gate enableFlightTee
+  it('records a log from another request made while a replay runs', async () => {
+    const {AsyncResource} = require('async_hooks');
+    let logFromOther = null;
+    const mockConsoleLog = spyOnDevAndProd(console, 'log').mockImplementation(
+      (...args) => {
+        if (
+          logFromOther !== null &&
+          typeof args[0] === 'string' &&
+          args[0].endsWith('hello') &&
+          args[0] !== 'hello'
+        ) {
+          // This is the tee's replay. Log from the other request, in its
+          // own async context.
+          const log = logFromOther;
+          logFromOther = null;
+          log();
+        }
+      },
+    );
+    loadModules();
+
+    let release;
+    const released = new Promise(resolve => {
+      release = resolve;
+    });
+    async function Other() {
+      logFromOther = AsyncResource.bind(() => console.log('from other'));
+      await released;
+      return 'other';
+    }
+    async function App() {
+      // Logged outside the render pass, so only the async context tells the
+      // server which request it belongs to.
+      await null;
+      console.log('hello');
+      return 'hi';
+    }
+
+    const otherReadable = new Stream.PassThrough();
+    const otherBytes = readResult(otherReadable);
+    let flight;
+    await serverAct(() => {
+      ReactServerDOMServer.renderToPipeableStream(
+        ReactServer.createElement(Other),
+        turbopackMap,
+      ).pipe(otherReadable);
+    });
+    expect(logFromOther).not.toBe(null);
+    await serverAct(() => {
+      flight = startFlight(ReactServer.createElement(App), true, {
+        tee: {replayConsoleLogs: true},
+      });
+      flight.read();
+    });
+    expect(await flight.read()).toBe('hi');
+    await serverAct(() => release());
+    const bytes = await otherBytes;
+    if (__DEV__) {
+      expect(logFromOther).toBe(null);
+      expect(bytes).toContain('from other');
+    }
+    expect(
+      mockConsoleLog.mock.calls.filter(args => args[0] === 'from other'),
+    ).toHaveLength(__DEV__ ? 1 : 0);
+  });
+
+  // Resolves to whether `ref` was collected.
+  async function isCollected(ref) {
+    // Get a handle on the garbage collector without running the test with --expose-gc.
+    const v8 = require('v8');
+    const vm = require('vm');
+    v8.setFlagsFromString('--expose-gc');
+    const gc = vm.runInNewContext('gc');
+    v8.setFlagsFromString('--no-expose-gc');
+    const {setImmediate: realSetImmediate} = require('timers');
+    for (let i = 0; i < 10 && ref.deref() !== undefined; i++) {
+      await new Promise(resolve => realSetImmediate(resolve));
+      gc();
+    }
+    return ref.deref() === undefined;
+  }
+
+  // @gate enableFlightTee
+  it("lets go of the reader's context once the render has closed", async () => {
+    const storage = new AsyncLocalStorage();
+    let store = {};
+    const storeRef = new WeakRef(store);
+    let tee = ReactServerDOMClient.createTee(manifest());
+    let root;
+    await serverAct(() => {
+      ReactServerDOMServer.renderToPipeableStream(
+        // The promise is never read, so the result keeps the response alive.
+        {value: 1, unread: Promise.resolve(2)},
+        turbopackMap,
+        {tee},
+      ).pipe(new Stream.PassThrough());
+      root = storage.run(store, () => ReactServerDOMClient.createFromTee(tee));
+    });
+    const result = await root;
+    store = tee = root = null;
+    expect(await isCollected(storeRef)).toBe(true);
+    expect(result.value).toBe(1);
+  });
+
+  // @gate enableFlightTee
+  it("does not keep the reader's context when it is read after the render has closed", async () => {
+    const storage = new AsyncLocalStorage();
+    let store = {};
+    const storeRef = new WeakRef(store);
+    let tee = ReactServerDOMClient.createTee(manifest());
+    await serverAct(() => {
+      ReactServerDOMServer.renderToPipeableStream(
+        {value: 1, unread: Promise.resolve(2)},
+        turbopackMap,
+        {tee},
+      ).pipe(new Stream.PassThrough());
+    });
+    // Every row has been emitted, and the tee has closed.
+    let root = storage.run(store, () =>
+      ReactServerDOMClient.createFromTee(tee),
+    );
+    const result = await root;
+    store = tee = root = null;
+    expect(await isCollected(storeRef)).toBe(true);
+    expect(result.value).toBe(1);
+  });
+
+  // @gate enableFlightTee
+  it("lets go of the reader's context once the render has failed", async () => {
+    const storage = new AsyncLocalStorage();
+    let store = {};
+    const storeRef = new WeakRef(store);
+    const tee = ReactServerDOMClient.createTee(manifest());
+    function App() {
+      throw new Error('boom');
+    }
+    let calls = 0;
+    let root;
+    await serverAct(() => {
+      ReactServerDOMServer.renderToPipeableStream(
+        ReactServer.createElement(App),
+        turbopackMap,
+        {
+          tee,
+          // Throwing from onError while handling a render error is a fatal
+          // error. The fatal error is reported again, which passes.
+          onError() {
+            if (calls++ === 0) {
+              throw new Error('fatal');
+            }
+          },
+        },
+      ).pipe(new Stream.PassThrough());
+      root = storage.run(store, () => ReactServerDOMClient.createFromTee(tee));
+    });
+    await expect(root).rejects.toThrow('fatal');
+    store = root = null;
+    // The tee is still held, and it holds the response.
+    expect(await isCollected(storeRef)).toBe(true);
+    expect(tee).not.toBe(null);
   });
 
   // @gate enableFlightTee
@@ -1761,8 +2100,22 @@ describe('ReactFlightTurbopackDOMTee', () => {
       });
       return ReactServer.createElement(ClientReference, {bytes});
     }
-    const html = await renderAfterFlight(createModel, true);
-    expect(html).toBe(await renderAfterFlight(createModel, false));
+    let warned = false;
+    const options = {
+      afterFlight() {
+        if (!warned && !ArrayBuffer.prototype.hasOwnProperty('detached')) {
+          // Once per module instance.
+          warned = true;
+          assertConsoleErrorDev([
+            'React copied a partial view into a fresh buffer as a safety precaution because the environment does not implement ArrayBuffer.prototype.detached. ' +
+              'This negatively impacts performance. ' +
+              'Please upgrade to a modern Node.js version.',
+          ]);
+        }
+      },
+    };
+    const html = await renderAfterFlight(createModel, true, options);
+    expect(html).toBe(await renderAfterFlight(createModel, false, options));
     expect(html).toContain('<pre>1250</pre>');
   });
 
@@ -1921,6 +2274,13 @@ describe('ReactFlightTurbopackDOMTee', () => {
       });
       const {tee, log} = createRecordingTee();
       const written = await renderRecorded({bytes}, tee);
+      if (!ArrayBuffer.prototype.hasOwnProperty('detached')) {
+        assertConsoleErrorDev([
+          'React copied a partial view into a fresh buffer as a safety precaution because the environment does not implement ArrayBuffer.prototype.detached. ' +
+            'This negatively impacts performance. ' +
+            'Please upgrade to a modern Node.js version.',
+        ]);
+      }
       expect(removeRows(written, log)).toBe('');
     });
 
@@ -2047,6 +2407,81 @@ describe('ReactFlightTurbopackDOMTee', () => {
         'The tee is already being written to by another render. A tee can ' +
           'only be passed to one render.',
       );
+    });
+
+    // With a debug channel that can be read from, the server holds large debug
+    // objects and pending promises back until the channel asks for them. The
+    // tee has no debug channel to ask through, so it can't wait for them.
+    // @gate enableFlightTee
+    it('closes the tee when the bytes end while a two-way debug channel is open', async () => {
+      function Server({data, pending}) {
+        return 'hi';
+      }
+      const data = [];
+      for (let i = 0; i < 1000; i++) {
+        data.push({i});
+      }
+      const model = {
+        node: ReactServer.createElement(Server, {
+          data,
+          pending: new Promise(() => {}),
+        }),
+      };
+      const debugChannel = new Stream.Duplex({
+        read() {},
+        write(chunk, encoding, callback) {
+          callback();
+        },
+      });
+      const {tee, log} = createRecordingTee();
+      // Resolves once the destination has ended.
+      await renderRecorded(model, tee, {debugChannel});
+      if (__DEV__) {
+        // The server held back an object and a promise for the debug channel.
+        expect(log.some(row => /\$Y[0-9a-f]+/.test(row))).toBe(true);
+        expect(log.some(row => /\$Y@[0-9a-f]+/.test(row))).toBe(true);
+      }
+      expect(log[log.length - 1]).toBe('close');
+
+      // Closing the debug channel releases what was held back. The tee has
+      // already closed and doesn't close again.
+      await serverAct(() => {
+        debugChannel.push(null);
+      });
+      expect(log.filter(row => row === 'close')).toEqual(['close']);
+    });
+
+    // @gate enableFlightTee
+    it('closes the tee after a debug row with separate content is written', async () => {
+      function Server({big, bytes}) {
+        return 'hi';
+      }
+      let resolveLater;
+      const later = new Promise(resolve => (resolveLater = resolve));
+      const model = {
+        node: ReactServer.createElement(Server, {
+          big: 'x'.repeat(3000),
+          bytes: new Uint8Array(3000).fill(65),
+        }),
+        later,
+      };
+      const {tee, log} = createRecordingTee();
+      let bytes;
+      await serverAct(async () => {
+        const readable = new Stream.PassThrough();
+        const result = readBytes(readable);
+        ReactServerDOMServer.renderToPipeableStream(model, turbopackMap, {
+          tee,
+        }).pipe(readable);
+        // Let the debug rows be written before the last row is emitted.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(log).not.toContain('close');
+        resolveLater('done');
+        bytes = await result;
+      });
+      expect(removeRows(bytes, log)).toBe('');
+      expect(log.filter(row => row === 'close')).toEqual(['close']);
+      expect(log[log.length - 1]).toBe('close');
     });
 
     // The rows of a prerender stay queued until its prelude is read. Checking

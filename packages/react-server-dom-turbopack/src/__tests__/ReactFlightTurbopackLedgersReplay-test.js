@@ -243,6 +243,75 @@ describe('ReactFlightTurbopackLedgersReplay', () => {
     expect(await complete.page.data.props.children).toBe('done');
   });
 
+  // A server that reads a render in the same process through a tee forwards
+  // its totals the same way as one that decodes the bytes.
+  // @gate enableFlightLedgers && enableFlightTee
+  it('forwards partial and final totals from a response read through a tee', async () => {
+    const ledgers = [
+      ReactServer.createMaxLedger(),
+      ReactServer.createSetLedger(),
+    ];
+    let openGate;
+    const gate = new Promise(resolve => {
+      openGate = resolve;
+    });
+    function Page() {
+      ReactServer.addToLedger(ledgers[0], 10);
+      ReactServer.addToLedger(ledgers[1], 'shell');
+      return (
+        <div>
+          {gate.then(() => {
+            ReactServer.addToLedger(ledgers[0], 40);
+            ReactServer.addToLedger(ledgers[1], 'late');
+            return 'done';
+          })}
+        </div>
+      );
+    }
+    function App() {
+      return {page: ReactServer.captureLedgers(<Page />, ledgers)};
+    }
+    const tee = ReactServerDOMConsumer.createTee(serverConsumerManifest);
+    await serverAct(() => {
+      ReactServerDOMServer.renderToPipeableStream(<App />, turbopackMap, {
+        tee,
+      }).pipe(new Stream.PassThrough());
+    });
+    const source = ReactServerDOMConsumer.createFromTee(tee);
+    async function Replay() {
+      return await source;
+    }
+    const output = await serverAct(() =>
+      ReactServerDOMServer.renderToReadableStream(<Replay />, turbopackMap),
+    );
+    const reader = output.getReader();
+    const chunks = [];
+    async function collect() {
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) return;
+        chunks.push(Buffer.from(value));
+      }
+    }
+    const finished = collect();
+    await serverAct(() => {});
+    const prefix = Buffer.concat(chunks);
+    await serverAct(() => openGate());
+    await finished;
+    const shell = await decodeInBrowser(streamFrom(prefix), {
+      unstable_allowPartialStream: true,
+    });
+    const complete = await decodeInBrowser(streamFrom(Buffer.concat(chunks)));
+    expect(await Promise.all(shell.page.ledgers)).toEqual([
+      10,
+      new Set(['shell']),
+    ]);
+    const expected = [40, new Set(['shell', 'late'])];
+    expect(await Promise.all(complete.page.ledgers)).toEqual(expected);
+    expect(await Promise.all((await source).page.ledgers)).toEqual(expected);
+    expect(await complete.page.data.props.children).toBe('done');
+  });
+
   // @gate enableFlightLedgers
   it('preserves shadowing when a nested capture arrives after the first poll', async () => {
     const Tags = ReactServer.createSetLedger();
@@ -567,5 +636,163 @@ describe('ReactFlightTurbopackLedgersReplay', () => {
       streamFrom(Buffer.concat([prefix, collector.take()])),
     );
     expect(await complete.total).toBe(10);
+  });
+
+  // @gate enableFlightLedgers && enableTaint
+  it('errors when a tainted decoded total is forwarded', async () => {
+    const Tags = ReactServer.createSetLedger();
+    function App() {
+      const captured = ReactServer.captureLedgers('page', [Tags]);
+      return {page: captured.data, total: captured.ledgers[0]};
+    }
+    const source = await decodeOnServer(await renderToStream(<App />));
+    ReactServer.experimental_taintObjectReference(
+      'Cannot forward this total',
+      source.total,
+    );
+    const errors = [];
+    const collector = createCollector();
+    const {pipe} = await serverAct(() =>
+      ReactServerDOMServer.renderToPipeableStream(
+        {total: source.total},
+        turbopackMap,
+        {
+          onError(error) {
+            errors.push(error.message);
+          },
+        },
+      ),
+    );
+    await serverAct(() => pipe(collector.destination));
+    await collector.finished;
+    expect(errors).toEqual(['Cannot forward this total']);
+  });
+
+  // @gate enableFlightLedgers && enableTaint
+  it('fails the request when a forwarded set entry is tainted', async () => {
+    const Tags = ReactServer.createSetLedger();
+    const lifetime = {};
+    const secret = 'secret-token';
+    function Page() {
+      ReactServer.addToLedger(Tags, 'public');
+      ReactServer.addToLedger(Tags, secret);
+      return 'page';
+    }
+    function App() {
+      const captured = ReactServer.captureLedgers(<Page />, [Tags]);
+      return {page: captured.data, total: captured.ledgers[0]};
+    }
+    const source = await decodeOnServer(await renderToStream(<App />));
+    // Tainted where the entry is decoded, after the source wrote it.
+    ReactServer.experimental_taintUniqueValue(
+      'Cannot pass a secret token to the client',
+      lifetime,
+      secret,
+    );
+    const errors = [];
+    const collector = createCollector();
+    const failure = collector.finished.then(
+      () => null,
+      error => error,
+    );
+    const {pipe} = await serverAct(() =>
+      ReactServerDOMServer.renderToPipeableStream(
+        {total: source.total},
+        turbopackMap,
+        {
+          onError(error) {
+            errors.push(error.message);
+          },
+        },
+      ),
+    );
+    await serverAct(() => pipe(collector.destination));
+    expect((await failure).message).toBe(
+      'Cannot pass a secret token to the client',
+    );
+    expect(errors).toEqual(['Cannot pass a secret token to the client']);
+    expect(collector.take().toString()).not.toContain(secret);
+    expect(lifetime).not.toBe(null);
+  });
+
+  // A Set total that grows by one entry per batch must not be rescanned in
+  // full on every batch, or forwarding it takes quadratic time.
+  // @gate enableFlightLedgers
+  it('forwards a growing set total without rescanning it on every batch', async () => {
+    const count = 200;
+    const Tags = ReactServer.createSetLedger();
+    let openGate;
+    const gate = new Promise(resolve => {
+      openGate = resolve;
+    });
+    function Page() {
+      // Each item writes one new entry in a timer after the one before it, so
+      // each entry is emitted by its own work pass.
+      const items = [];
+      let previous = gate;
+      for (let i = 0; i < count; i++) {
+        previous = previous
+          .then(() => new Promise(resolve => setTimeout(resolve, 0)))
+          .then(() => {
+            ReactServer.addToLedger(Tags, 'entry-' + i);
+            return i;
+          });
+        items.push(previous);
+      }
+      return items;
+    }
+    function App() {
+      const captured = ReactServer.captureLedgers(<Page />, [Tags]);
+      return {total: captured.ledgers[0], items: captured.data};
+    }
+    const source = await decodeOnServer(await renderToStream(<App />));
+    const collector = createCollector();
+    const originalAdd = Set.prototype.add;
+    const originalHas = Set.prototype.has;
+    // Count every Set operation, since the totals are internal.
+    let setOperations = 0;
+    // eslint-disable-next-line no-extend-native
+    Set.prototype.add = function (value) {
+      setOperations++;
+      return originalAdd.call(this, value);
+    };
+    // eslint-disable-next-line no-extend-native
+    Set.prototype.has = function (value) {
+      setOperations++;
+      return originalHas.call(this, value);
+    };
+    try {
+      const {pipe} = await serverAct(() =>
+        ReactServerDOMServer.renderToPipeableStream(
+          {total: source.total, items: source.items},
+          turbopackMap,
+        ),
+      );
+      await serverAct(() => pipe(collector.destination));
+      // The source writes while the destination forwards its total.
+      await serverAct(() => openGate());
+      await collector.finished;
+    } finally {
+      // eslint-disable-next-line no-extend-native
+      Set.prototype.add = originalAdd;
+      // eslint-disable-next-line no-extend-native
+      Set.prototype.has = originalHas;
+    }
+    // Decode in slices to stay under the test loop guard for a single chunk.
+    const output = collector.take();
+    const result = await decodeInBrowser(
+      new ReadableStream({
+        start(controller) {
+          for (let i = 0; i < output.length; i += 1024) {
+            controller.enqueue(new Uint8Array(output.subarray(i, i + 1024)));
+          }
+          controller.close();
+        },
+      }),
+    );
+    expect((await result.total).size).toBe(count);
+    // Rescanning the total on each batch would take about count * count / 2
+    // operations. Other Set use during the render is also counted.
+    expect(setOperations).toBeLessThan(count * 20);
   });
 });
