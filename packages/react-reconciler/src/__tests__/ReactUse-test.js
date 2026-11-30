@@ -16,6 +16,8 @@ let act;
 let use;
 let useDebugValue;
 let useState;
+let useId;
+let useRef;
 let useTransition;
 let useMemo;
 let useEffect;
@@ -40,6 +42,8 @@ describe('ReactUse', () => {
     use = React.use;
     useDebugValue = React.useDebugValue;
     useState = React.useState;
+    useId = React.useId;
+    useRef = React.useRef;
     useTransition = React.useTransition;
     useMemo = React.useMemo;
     useEffect = React.useEffect;
@@ -1570,6 +1574,43 @@ describe('ReactUse', () => {
     await act(() => resolveTextRequests('Page'));
     assertLog(['Page']);
     expect(root).toMatchRenderedOutput('Page');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('keeps useId, useState and useRef values across suspended mount attempts', async () => {
+    const seen = [];
+    let initializerCalls = 0;
+    function App({text}) {
+      const id = useId();
+      const [promise] = useState(() => {
+        initializerCalls++;
+        return getAsyncText(text);
+      });
+      const ref = useRef(null);
+      seen.push({id, ref});
+      return <Text text={use(promise)} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => {
+      root.render(
+        <Suspense fallback={<Text text="Loading..." />}>
+          <App text="Hello" />
+        </Suspense>,
+      );
+    });
+    assertLog(['Async text requested [Hello]', 'Loading...']);
+
+    await act(() => resolveTextRequests('Hello'));
+    assertLog(['Hello']);
+    expect(root).toMatchRenderedOutput('Hello');
+
+    expect(initializerCalls).toBe(1);
+    expect(seen.length).toBeGreaterThan(1);
+    seen.forEach(attempt => {
+      expect(attempt.id).toBe(seen[0].id);
+      expect(attempt.ref).toBe(seen[0].ref);
+    });
   });
 
   // @gate enableSuspendedMemoReuse

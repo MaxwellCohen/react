@@ -291,9 +291,11 @@ let localIdCounter: number = 0;
 // Counts number of `use`-d thenables
 let thenableIndexCounter: number = 0;
 let thenableState: ThenableState | null = null;
-// The hook list of a mount that a Suspense boundary threw away, which the
-// remount reads memoized values from.
+// The hook list of a mount that suspended and was thrown away. A remount at the
+// same position starts from its values: reusableHook is the saved hook for the
+// hook being mounted now.
 let nextReusableHook: Hook | null = null;
+let reusableHook: Hook | null = null;
 // Number of Offscreen instances holding suspended mounts.
 let suspendedMountsCount: number = 0;
 
@@ -691,6 +693,7 @@ function finishRenderingHooks<Props, SecondArg>(
   currentlyRenderingFiber = null as any;
 
   nextReusableHook = null;
+  reusableHook = null;
   currentHook = null;
   workInProgressHook = null;
 
@@ -1129,6 +1132,7 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   thenableIndexCounter = 0;
   thenableState = null;
   nextReusableHook = null;
+  reusableHook = null;
 }
 
 function mountWorkInProgressHook(): Hook {
@@ -1149,6 +1153,7 @@ function mountWorkInProgressHook(): Hook {
     // Append to the end of the list
     workInProgressHook = workInProgressHook.next = hook;
   }
+  reusableHook = nextReusableHook;
   nextReusableHook = nextReusableHook !== null ? nextReusableHook.next : null;
   return workInProgressHook;
 }
@@ -1435,7 +1440,9 @@ function mountReducer<S, I, A>(
 ): [S, Dispatch<A>] {
   const hook = mountWorkInProgressHook();
   let initialState;
-  if (init !== undefined) {
+  if (reusableHook !== null) {
+    initialState = reusableHook.memoizedState;
+  } else if (init !== undefined) {
     initialState = init(initialArg);
     if (shouldDoubleInvokeUserFnsInHooksDEV) {
       setIsStrictModeForDevtools(true);
@@ -2080,7 +2087,9 @@ function forceStoreRerender(fiber: Fiber) {
 
 function mountStateImpl<S>(initialState: (() => S) | S): Hook {
   const hook = mountWorkInProgressHook();
-  if (typeof initialState === 'function') {
+  if (reusableHook !== null) {
+    initialState = reusableHook.memoizedState;
+  } else if (typeof initialState === 'function') {
     const initialStateInitializer = initialState;
     // $FlowFixMe[incompatible-use]: Flow doesn't like mixed types
     initialState = initialStateInitializer();
@@ -2788,7 +2797,10 @@ function createEffectInstance(): EffectInstance {
 
 function mountRef<T>(initialValue: T): {current: T} {
   const hook = mountWorkInProgressHook();
-  const ref = {current: initialValue};
+  const ref =
+    reusableHook !== null
+      ? reusableHook.memoizedState
+      : {current: initialValue};
   hook.memoizedState = ref;
   return ref;
 }
@@ -3084,6 +3096,14 @@ const updateDebugValue = mountDebugValue;
 function mountCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
   const hook = mountWorkInProgressHook();
   const nextDeps = deps === undefined ? null : deps;
+  const prev = reusableHook !== null ? reusableHook.memoizedState : null;
+  if (
+    isArray(prev) &&
+    nextDeps !== null &&
+    areHookInputsEqual(nextDeps, prev[1])
+  ) {
+    return (hook.memoizedState = prev)[0];
+  }
   hook.memoizedState = [callback, nextDeps];
   return callback;
 }
@@ -3106,11 +3126,15 @@ function mountMemo<T>(
   nextCreate: () => T,
   deps: Array<mixed> | void | null,
 ): T {
-  const p = nextReusableHook !== null ? nextReusableHook.memoizedState : null;
   const hook = mountWorkInProgressHook();
   const nextDeps = deps === undefined ? null : deps;
-  if (isArray(p) && nextDeps !== null && areHookInputsEqual(nextDeps, p[1])) {
-    return (hook.memoizedState = p)[0];
+  const prev = reusableHook !== null ? reusableHook.memoizedState : null;
+  if (
+    isArray(prev) &&
+    nextDeps !== null &&
+    areHookInputsEqual(nextDeps, prev[1])
+  ) {
+    return (hook.memoizedState = prev)[0];
   }
   const nextValue = nextCreate();
   if (shouldDoubleInvokeUserFnsInHooksDEV) {
@@ -3724,6 +3748,8 @@ function mountId(): string {
     }
 
     id += '_';
+  } else if (reusableHook !== null) {
+    id = reusableHook.memoizedState;
   } else {
     // Use a lowercase r prefix for client-generated ids.
     const globalClientId = globalClientIdCounter++;
