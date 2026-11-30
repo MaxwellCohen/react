@@ -149,6 +149,123 @@ describe('ReactFlightTurbopackLedgers', () => {
   });
 
   // @gate enableFlightLedgers
+  it('throws when NaN is added to a min or max ledger', () => {
+    const Expiry = ReactServer.createMinLedger();
+    const Priority = ReactServer.createMaxLedger();
+    expect(() => ReactServer.addToLedger(Expiry, NaN)).toThrow(
+      'NaN cannot be added to a min or max ledger.',
+    );
+    expect(() => ReactServer.addToLedger(Priority, NaN)).toThrow(
+      'NaN cannot be added to a min or max ledger.',
+    );
+  });
+
+  // @gate enableFlightLedgers && enableTaint
+  it('errors the component that adds a tainted value to a set ledger', async () => {
+    const Tags = ReactServer.createSetLedger();
+    const lifetime = {};
+    const secret = 'secret-token';
+    const secretId = 0x3e971ecc1485fe78625598bf9b6f85dcn;
+    ReactServer.experimental_taintUniqueValue(
+      'Cannot pass a secret token to the client',
+      lifetime,
+      secret,
+    );
+    ReactServer.experimental_taintUniqueValue(
+      'Cannot pass a secret id to the client',
+      lifetime,
+      secretId,
+    );
+
+    function Writer({entry}) {
+      ReactServer.addToLedger(Tags, entry);
+      return 'unreachable';
+    }
+
+    function App() {
+      const captured = ReactServer.captureLedgers(
+        [
+          <Writer key="a" entry={secret} />,
+          <Writer key="b" entry={secretId} />,
+        ],
+        [Tags],
+      );
+      return {page: captured.data, tags: captured.ledgers[0]};
+    }
+
+    const errors = [];
+    const stream = await serverAct(() =>
+      ReactServerDOMServer.renderToReadableStream(<App />, turbopackMap, {
+        onError(error) {
+          errors.push(error.message);
+        },
+      }),
+    );
+    const result = await ReactServerDOMClient.createFromReadableStream(stream, {
+      serverConsumerManifest,
+    });
+    expect(errors).toEqual([
+      'Cannot pass a secret token to the client',
+      'Cannot pass a secret id to the client',
+    ]);
+    expect(Array.from(await result.tags)).toEqual([]);
+    // Keep the taint registered for the duration of the test.
+    expect(lifetime).not.toBe(null);
+  });
+
+  // @gate enableFlightLedgers && enableTaint
+  it('fails the request when a set entry is tainted before it is emitted', async () => {
+    const Tags = ReactServer.createSetLedger();
+    const lifetime = {};
+    const secret = 'secret-token';
+
+    function Writer() {
+      ReactServer.addToLedger(Tags, 'public');
+      ReactServer.addToLedger(Tags, secret);
+      // Tainting after the write is only caught when the entry is emitted.
+      ReactServer.experimental_taintUniqueValue(
+        'Cannot pass a secret token to the client',
+        lifetime,
+        secret,
+      );
+      return 'page';
+    }
+
+    function App() {
+      const captured = ReactServer.captureLedgers(<Writer />, [Tags]);
+      return {page: captured.data, tags: captured.ledgers[0]};
+    }
+
+    const errors = [];
+    const stream = await serverAct(() =>
+      ReactServerDOMServer.renderToReadableStream(<App />, turbopackMap, {
+        onError(error) {
+          errors.push(error.message);
+        },
+      }),
+    );
+    expect(errors).toEqual(['Cannot pass a secret token to the client']);
+    // Nothing reaches the client, including the entry's row.
+    const reader = stream.getReader();
+    let text = '';
+    let thrown = null;
+    try {
+      while (true) {
+        const {done, value} = await reader.read();
+        if (done) {
+          break;
+        }
+        text += new TextDecoder().decode(value);
+      }
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown.message).toBe('Cannot pass a secret token to the client');
+    expect(text).not.toContain(secret);
+    expect(lifetime).not.toBe(null);
+  });
+
+  // @gate enableFlightLedgers
   it('renders a capture created in an earlier request without carrying over its total', async () => {
     const Tags = ReactServer.createSetLedger();
     let captured;

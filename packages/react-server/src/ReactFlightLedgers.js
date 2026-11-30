@@ -86,6 +86,9 @@ export type UnitRecord = {
   references: null | Array<UnitRecord>,
   isQueued: boolean,
   nextDirty: null | UnitRecord,
+  // Set entries added while queued. Totals that already visited this unit
+  // merge only these instead of its whole Set.
+  newEntries: null | Map<Ledger<empty>, Array<mixed>>,
 };
 
 // The decoded unit graph of one response.
@@ -111,6 +114,9 @@ export type LedgerTotalRecord = {
   cell: null | LedgerCell,
   // Retained between updates for membership checks and traversal of new work.
   visitedUnits: null | WeakSet<UnitRecord>,
+  // A Set total's entries in the order they were added. Kept once a server
+  // forwards the total, so each destination can resume where it left off.
+  entries: null | Array<mixed>,
   ...
 };
 
@@ -138,6 +144,7 @@ export function readLedgerTotal(total: LedgerTotalRecord): LedgerCell {
         const next = unit.nextDirty;
         unit.isQueued = false;
         unit.nextDirty = null;
+        unit.newEntries = null;
         unit = next;
       }
       graph.dirtyUnits = null;
@@ -185,6 +192,7 @@ function updateLedgerTotal(
     }
     changed = changed.nextDirty;
   }
+  const revisited = queue.length;
   const pendingCaptureUnits = total.pendingCaptureUnits;
   for (let i = 0; i < pendingCaptureUnits.length; i++) {
     const unit = pendingCaptureUnits[i];
@@ -193,9 +201,22 @@ function updateLedgerTotal(
       queue.push(unit);
     }
   }
-  // Newly reached units may contain writes from before the previous poll.
-  // Recombining a dirty unit's whole cell is also safe: the Ledger operations
-  // tolerate repeated contributions, so we don't need individual write deltas.
+  // A forwarded Set total also logs each new entry in the order it was added.
+  const addSetEntry = (entry: mixed) => {
+    const accumulated: Set<mixed> = (acc as any).state;
+    const log = total.entries;
+    if (log === null) {
+      accumulated.add(entry);
+    } else if (!accumulated.has(entry)) {
+      accumulated.add(entry);
+      log.push(entry);
+    }
+  };
+  // Newly reached units may contain writes from before the previous poll, so
+  // combine their whole cells. Recombining a revisited unit's scalar cell is
+  // also safe, since the Ledger operations tolerate repeated contributions. A
+  // revisited Set only contributes the entries added since the last poll;
+  // merging its whole Set on every poll would take quadratic time.
   for (let i = 0; i < queue.length; i++) {
     const unit = queue[i];
     const cells = unit.cells;
@@ -228,10 +249,17 @@ function updateLedgerTotal(
           break;
         }
         case SET_LEDGER: {
-          const state: Set<mixed> = source.state;
-          state.forEach(entry => {
-            acc.state.add(entry);
-          });
+          if (i < revisited) {
+            const newEntries = unit.newEntries;
+            const entries =
+              newEntries === null ? undefined : newEntries.get(type);
+            if (entries !== undefined) {
+              entries.forEach(addSetEntry);
+            }
+          } else {
+            const state: Set<mixed> = source.state;
+            state.forEach(addSetEntry);
+          }
           break;
         }
       }
