@@ -297,6 +297,8 @@ let nextReusableHook: Hook | null = null;
 let reusableHook: Hook | null = null;
 // Number of Offscreen instances holding suspended mounts.
 let suspendedMountsCount: number = 0;
+// Instances that started saving mounts in the render in progress.
+const renderSuspendedMounts: Array<OffscreenInstance | FiberRoot> = [];
 
 // Used for ids that are generated completely client-side (i.e. not during
 // hydration). This counter is global, so client ids are not stable across
@@ -990,10 +992,14 @@ export function collectSuspendedMounts(
 export function stashSuspendedMounts(
   instance: OffscreenInstance | FiberRoot,
   mounts: Array<Fiber>,
+  duringRender: boolean,
 ): void {
   const prev = instance._suspendedMounts;
   if (prev == null) {
     suspendedMountsCount++;
+    if (duringRender) {
+      renderSuspendedMounts.push(instance);
+    }
   } else {
     // Keep mounts from earlier attempts that this attempt didn't reach.
     const count = mounts.length;
@@ -1017,6 +1023,17 @@ export function releaseSuspendedMounts(
     instance._suspendedMounts = null;
     suspendedMountsCount--;
   }
+}
+
+// Called when a render commits or is thrown away. A boundary that started
+// saving mounts in a render that never commits is unreachable, so release it.
+export function finishRenderSuspendedMounts(committed: boolean): void {
+  if (!committed) {
+    for (let i = 0; i < renderSuspendedMounts.length; i++) {
+      releaseSuspendedMounts(renderSuspendedMounts[i]);
+    }
+  }
+  renderSuspendedMounts.length = 0;
 }
 
 function findSuspendedMount(fiber: Fiber): Fiber | null {
