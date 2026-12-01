@@ -10,11 +10,6 @@
 
 'use strict';
 
-jest.mock('shared/ReactFeatureFlags', () => ({
-  ...jest.requireActual('shared/ReactFeatureFlags'),
-  enableFizzDeclarativePatching: true,
-}));
-
 import {patchMessageChannel} from '../../../../scripts/jest/patchMessageChannel';
 
 global.ReadableStream =
@@ -31,6 +26,8 @@ let serverAct;
 describe('ReactDOMFizzServer declarative patching resume', () => {
   beforeEach(() => {
     jest.resetModules();
+    // Off in every channel. Every test in this file runs with it turned on.
+    require('shared/ReactFeatureFlags').enableFizzDeclarativePatching = true;
     window.setTimeout = setTimeout;
     patchMessageChannel();
     serverAct = require('internal-test-utils').serverAct;
@@ -56,17 +53,29 @@ describe('ReactDOMFizzServer declarative patching resume', () => {
     return haystack.split(needle).length - 1;
   }
 
-  async function prerenderAndResume(prerenderOptions) {
+  // Prerenders `render(dynamic)` where every `dynamic(children)` is a hole that is
+  // only filled in when resuming, then resumes it.
+  async function prerenderAndResume(prerenderOptions, render) {
     let resolve;
     const promise = new Promise(r => (resolve = r));
     let prerendering = true;
-    function Content() {
+    function Dynamic({children}) {
       if (prerendering) {
         React.use(promise);
       }
-      return <p>content</p>;
+      return children;
+    }
+    function Content() {
+      return (
+        <Dynamic>
+          <p>content</p>
+        </Dynamic>
+      );
     }
     function App() {
+      if (render !== undefined) {
+        return render(Dynamic);
+      }
       return (
         <div>
           <Suspense fallback="loading">
@@ -118,6 +127,88 @@ describe('ReactDOMFizzServer declarative patching resume', () => {
     expect(resumeOut).not.toContain('<script');
     expect(resumeOut).not.toContain('$RC(');
     expect(resumeOut).not.toContain('<div hidden id="S:');
+  });
+
+  it('resumes a boundary that has static content around the hole as one patch', async () => {
+    const {prelude, resumeOut} = await prerenderAndResume(
+      {unstable_declarativePatching: true},
+      Dynamic => (
+        <div>
+          <Suspense fallback="loading">
+            <section>
+              <h1>static</h1>
+              <Dynamic>
+                <p>dynamic</p>
+              </Dynamic>
+            </section>
+          </Suspense>
+        </div>
+      ),
+    );
+    // A patch replaces the whole range, so nothing of the boundary is in the prelude
+    // but its fallback, and resuming renders all of its content.
+    expect(prelude).toContain('<?start name="B:0">loading<?end>');
+    expect(prelude).not.toContain('static');
+    expect(resumeOut).toBe(
+      '<template for="B:0"><section><h1>static</h1><p>dynamic</p></section></template><!---->',
+    );
+  });
+
+  it('resumes a boundary with several holes and a nested boundary as one patch', async () => {
+    const {prelude, resumeOut} = await prerenderAndResume(
+      {unstable_declarativePatching: true},
+      Dynamic => (
+        <div>
+          <Suspense fallback="loading">
+            <section>
+              <Dynamic>
+                <p>first</p>
+              </Dynamic>
+              <Suspense fallback="loading inner">
+                <Dynamic>
+                  <p>inner</p>
+                </Dynamic>
+              </Suspense>
+              <Dynamic>
+                <p>last</p>
+              </Dynamic>
+            </section>
+          </Suspense>
+        </div>
+      ),
+    );
+    expect(prelude).toContain('<?start name="B:0">loading<?end>');
+    expect(prelude).not.toContain('loading inner');
+    expect(resumeOut).toBe(
+      '<template for="B:0"><section><p>first</p><!--$--><p>inner</p><!--/$--><p>last</p></section></template><!---->',
+    );
+  });
+
+  it('resumes a postponed boundary inside a boundary that completed in the prelude', async () => {
+    const {prelude, resumeOut} = await prerenderAndResume(
+      {unstable_declarativePatching: true},
+      Dynamic => (
+        <div>
+          <Suspense fallback="loading outer">
+            <section>
+              <h1>static</h1>
+              <Suspense fallback="loading inner">
+                <b>inner static</b>
+                <Dynamic>
+                  <p>inner</p>
+                </Dynamic>
+              </Suspense>
+            </section>
+          </Suspense>
+        </div>
+      ),
+    );
+    expect(prelude).toContain('<h1>static</h1>');
+    expect(prelude).toContain('<?start name="B:0">loading inner<?end>');
+    expect(prelude).not.toContain('inner static');
+    expect(resumeOut).toBe(
+      '<template for="B:0"><b>inner static</b><p>inner</p></template><!---->',
+    );
   });
 
   it('resumes a classic prerender with $RC', async () => {

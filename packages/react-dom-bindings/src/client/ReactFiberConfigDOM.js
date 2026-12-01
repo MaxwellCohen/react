@@ -4372,6 +4372,9 @@ function isPatchedByDeclarativeRuntime(marker: ?Node): boolean {
 }
 
 // True when the start marker is gone, which is how a <template for> patch is detected.
+// The parser streams the content of the template into the range while it is parsed and
+// only removes the <?start> and <?end> markers when it reaches </template>, so a missing
+// marker means that all of the content is there (checked in Chrome 158).
 function isDeclarativelyPatched(instance: SuspenseInstance): boolean {
   const next = instance.nextSibling;
   return !(

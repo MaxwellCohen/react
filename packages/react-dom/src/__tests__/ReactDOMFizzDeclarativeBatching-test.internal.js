@@ -10,12 +10,6 @@
 
 'use strict';
 
-// Run the whole file with enableFizzDeclarativePatching turned on.
-jest.mock('shared/ReactFeatureFlags', () => ({
-  ...jest.requireActual('shared/ReactFeatureFlags'),
-  enableFizzDeclarativePatching: true,
-}));
-
 // Completed boundaries are flushed on the next flush and the ones that complete together
 // share a patch group. These tests capture the stream chunk by chunk to check grouping
 // and ordering.
@@ -31,6 +25,8 @@ let textCache;
 describe('ReactDOMFizzServer declarative patching batching', () => {
   beforeEach(() => {
     jest.resetModules();
+    // Off in every channel. Every test in this file runs with it turned on.
+    require('shared/ReactFeatureFlags').enableFizzDeclarativePatching = true;
     Stream = require('stream');
     React = require('react');
     ReactDOMFizzServer = require('react-dom/server');
@@ -256,6 +252,52 @@ describe('ReactDOMFizzServer declarative patching batching', () => {
     expect(r.text()).not.toContain('$RC(');
     expect(r.text()).not.toContain('<template id="B:');
     expect(r.text().match(/<\?start/g).length).toBe(3);
+  });
+
+  // @gate enableSuspenseList
+  it('reveals a "together" SuspenseList whose large boundaries completed before the shell flushed', async () => {
+    // Large enough to be outlined, so the row can not be resolved before the shell is
+    // flushed, and nothing completes afterwards to resolve it either.
+    const large = 'x'.repeat(600);
+    const r = await render(
+      <html>
+        <body>
+          <SuspenseList revealOrder="together">
+            <Suspense fallback={<i>loading a</i>}>
+              <p id="a">{large}</p>
+            </Suspense>
+            <Suspense fallback={<i>loading b</i>}>
+              <p id="b">{large}</p>
+            </Suspense>
+          </SuspenseList>
+        </body>
+      </html>,
+    );
+    await r.resolve();
+    expect(r.text().match(/<\?start/g).length).toBe(2);
+    expect(patchGroups(r)).toEqual([['0', '1']]);
+    expect(r.text()).toContain('</html>');
+  });
+
+  // @gate enableSuspenseList
+  it('reveals a "together" SuspenseList when some boundaries completed before the shell flushed', async () => {
+    const large = 'x'.repeat(600);
+    const r = await render(
+      <html>
+        <body>
+          <SuspenseList revealOrder="together">
+            <Suspense fallback={<i>loading a</i>}>
+              <p id="a">{large}</p>
+            </Suspense>
+            {boundaries(['b'])}
+          </SuspenseList>
+        </body>
+      </html>,
+    );
+    expect(patchGroups(r)).toEqual([]);
+    await r.resolve('b');
+    expect(patchGroups(r)).toEqual([['0', '1']]);
+    expect(r.text()).toContain('</html>');
   });
 
   // The ids of revealed boundaries, in the order the document is told to reveal them.

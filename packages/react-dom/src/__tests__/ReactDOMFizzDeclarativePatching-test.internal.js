@@ -10,12 +10,6 @@
 
 'use strict';
 
-// Run the whole file with enableFizzDeclarativePatching turned on.
-jest.mock('shared/ReactFeatureFlags', () => ({
-  ...jest.requireActual('shared/ReactFeatureFlags'),
-  enableFizzDeclarativePatching: true,
-}));
-
 // jsdom has no support for <?start>/<?end> markers or <template for>. These tests assert
 // the emitted markup, and simulate what a supporting browser's parser does to exercise the
 // client hydration path. The real parser behavior is NOT verified here.
@@ -34,6 +28,8 @@ const BOUNDARIES = 250;
 describe('ReactDOMFizzServer declarative patching', () => {
   beforeEach(() => {
     jest.resetModules();
+    // Off in every channel. Every test in this file runs with it turned on.
+    require('shared/ReactFeatureFlags').enableFizzDeclarativePatching = true;
     JSDOM = require('jsdom').JSDOM;
     const jsdom = new JSDOM(
       '<!DOCTYPE html><html><head></head><body><div id="container"></div></body></html>',
@@ -201,6 +197,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     const scriptOut = await scriptRun.finish(allTexts(BOUNDARIES));
 
     jest.resetModules();
+    require('shared/ReactFeatureFlags').enableFizzDeclarativePatching = true;
     textCache = new Map();
     React = require('react');
     ReactDOMFizzServer = require('react-dom/server');
@@ -231,6 +228,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     expect(occurrences(scriptOut, 'nonce="abc123"')).toBeGreaterThanOrEqual(10);
 
     jest.resetModules();
+    require('shared/ReactFeatureFlags').enableFizzDeclarativePatching = true;
     textCache = new Map();
     React = require('react');
     ReactDOMFizzServer = require('react-dom/server');
@@ -248,7 +246,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     );
   });
 
-  it('keeps boundaries inside SVG and MathML on <template for>', async () => {
+  it('writes boundaries inside SVG and MathML as patches only $RP applies', async () => {
     function Circle() {
       readText('svg');
       return <circle r="2" />;
@@ -276,14 +274,15 @@ describe('ReactDOMFizzServer declarative patching', () => {
       {unstable_declarativePatching: true},
     );
     const out = await r.finish(['svg', 'math', 'item-0']);
-    // All three stay on <template for>. The SVG/MathML patches pull in $RPN, in a
-    // script that ends their group in the place of the sentinel.
-    expect(occurrences(out, '<template for=')).toBe(3);
+    // A parser would create the SVG and MathML content as HTML elements, so those
+    // two are not <template for>: only $RP applies them, with $RPN, which the script
+    // that ends their group in the place of the sentinel defines.
+    expect(occurrences(out, '<template for=')).toBe(1);
     expect(occurrences(out, '<?start')).toBe(3);
     expect(out).toContain(
-      '<template for="B:0"><circle r="2"></circle></template>',
+      '<template data-rpf="B:0"><circle r="2"></circle></template>',
     );
-    expect(out).toContain('<template for="B:1"><mi>x</mi></template>');
+    expect(out).toContain('<template data-rpf="B:1"><mi>x</mi></template>');
     expect(out).toContain('<template for="B:2"><p class="item">');
     expect(out).not.toContain('$RC(');
     expect(occurrences(out, '$RPN=')).toBe(1);
@@ -379,10 +378,88 @@ describe('ReactDOMFizzServer declarative patching', () => {
       '<link rel="stylesheet" href="foo.css" data-precedence="default" blocking="render"/><template for="B:0"><div>',
     );
     expect(out).not.toContain('$RR');
-    // Not every browser stalls there, but a script waits for the stylesheet in all
-    // of them. This group ends with one that queues it, in the place of the sentinel.
-    expect(out).toContain('</template><script>$RP()</script>');
+    // Not every browser stalls there, and none does when $RP took the patch away
+    // from the parser. $RPH moves the link into the head, in precedence order, and
+    // holds the patch until it has loaded. It is defined by the script that ends this
+    // group in the place of the sentinel.
+    expect(occurrences(out, '$RPH=')).toBe(1);
+    expect(out).toMatch(
+      /<\/template><script>window\.\$RPH=[^]*\$RP\(\)<\/script>/,
+    );
     expect(out).not.toContain('<!---->');
+  });
+
+  it('carries the styles of a boundary that is inlined in a patch', async () => {
+    function Outer() {
+      readText('outer');
+      return (
+        <section>
+          <Suspense fallback="inner-fallback">
+            <style href="inner" precedence="default">
+              {'.inner{color:red}'}
+            </style>
+            <p>inner</p>
+          </Suspense>
+        </section>
+      );
+    }
+    const r = await render(
+      <html>
+        <body>
+          <Suspense fallback="outer-fallback">
+            <Outer />
+          </Suspense>
+        </body>
+      </html>,
+      {unstable_declarativePatching: true},
+    );
+    const out = await r.finish(['outer']);
+    expect(out).toContain(
+      '<template for="B:0"><style data-precedence="default" data-href="inner">.inner{color:red}</style><section>',
+    );
+  });
+
+  it('carries the resources of the fallback of a boundary nested in a patch', async () => {
+    function Outer() {
+      readText('outer');
+      return (
+        <section>
+          <Suspense
+            fallback={
+              <i>
+                <link
+                  rel="stylesheet"
+                  href="fallback.css"
+                  precedence="default"
+                />
+                <style href="fallback" precedence="default">
+                  {'.fallback{color:red}'}
+                </style>
+                inner-fallback
+              </i>
+            }>
+            <Inner />
+          </Suspense>
+        </section>
+      );
+    }
+    function Inner() {
+      return readText('inner');
+    }
+    const r = await render(
+      <html>
+        <body>
+          <Suspense fallback="outer-fallback">
+            <Outer />
+          </Suspense>
+        </body>
+      </html>,
+      {unstable_declarativePatching: true},
+    );
+    const out = await r.finish(['outer']);
+    expect(out).toContain(
+      '<link rel="stylesheet" href="fallback.css" data-precedence="default" blocking="render"/><template for="B:0"><style data-precedence="default" data-href="fallback">.fallback{color:red}</style><section>',
+    );
   });
 
   // @gate enableFizzExternalRuntime

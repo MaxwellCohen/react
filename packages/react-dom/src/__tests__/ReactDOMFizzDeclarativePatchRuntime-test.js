@@ -183,17 +183,20 @@ describe('$RP runtime (polyfill path)', () => {
     expect(document.querySelectorAll('template').length).toBe(0);
   });
 
-  it('drops a template when there is no start marker for that id', () => {
-    shell('<p>keep</p>');
-    patch('<template for="B:a">orphan</template>');
-    expect(visible()).toBe('<p>keep</p>');
+  it('drops a template for a boundary that is no longer pending', () => {
+    shell(pending('B:a', 'shown'));
+    // React rendered the boundary on the client in the meantime.
+    document.body.firstChild.data = '$';
+    patch('<template for="B:a">late</template>');
+    expect(visible()).toBe('shown');
     expect(document.querySelectorAll('template').length).toBe(0);
   });
 
-  it('drops a template for a boundary that is no longer pending', () => {
-    shell('<!--$--><?start name="B:a">shown<?end><!--/$-->');
-    patch('<template for="B:a">late</template>');
-    expect(visible()).toBe('shown');
+  it('drops a second template for the same boundary', () => {
+    shell(pending('B:a', 'fa'));
+    patch('<template for="B:a">first</template>');
+    patch('<template for="B:a">second</template>');
+    expect(visible()).toBe('first');
     expect(document.querySelectorAll('template').length).toBe(0);
   });
 
@@ -204,6 +207,20 @@ describe('$RP runtime (polyfill path)', () => {
     expect(document.body.firstChild).toBe(marker);
     expect(document.body.textContent).toBe('theirsA');
     expect(document.querySelectorAll('template[for="mine"]').length).toBe(1);
+  });
+
+  it('leaves a template alone when its id was never a boundary of React', () => {
+    // The page uses <template for> itself, with a name that looks like one of ours.
+    shell('<p>keep</p><?start name="B:1">theirs<?end>' + pending('B:a', 'fa'));
+    patch(
+      '<template for="B:1">page</template><template for="B:2">page</template>' +
+        '<template for="B:a">A</template>',
+    );
+    expect(document.body.textContent).toBe('keeptheirsA');
+    // Both are still there for the page (or the parser) to apply.
+    expect(document.querySelectorAll('template[for="B:1"]').length).toBe(1);
+    expect(document.querySelectorAll('template[for="B:2"]').length).toBe(1);
+    expect(document.body.innerHTML).toContain('<!--?start name="B:1"-->');
   });
 
   it('patches a group of boundaries, a child inside the content of its parent', () => {
@@ -304,6 +321,143 @@ describe('$RP runtime (polyfill path)', () => {
       Array.from(document.head.children).map(n => n.getAttribute('data-href')),
     ).toEqual(['x', 'z', 'y']);
     expect(visible()).toBe('<p>hi</p>');
+  });
+
+  it('applies a patch that only it can apply, which the parser is not given', () => {
+    window.eval(fixDeclarativeNamespaces);
+    shell('<svg>' + pending('B:a', '<circle r="1"></circle>') + '</svg>');
+    patch('<template data-rpf="B:a"><circle r="2"></circle></template>');
+    expect(visible()).toBe('<svg><circle r="2"></circle></svg>');
+    expect(document.querySelector('circle').namespaceURI).toBe(
+      'http://www.w3.org/2000/svg',
+    );
+    expect(document.querySelectorAll('template').length).toBe(0);
+  });
+
+  it('finds a patch that only it can apply when the document is done', () => {
+    shell('<div id="root">' + pending('B:a', 'fa') + '</div>');
+    document
+      .getElementById('root')
+      .insertAdjacentHTML('beforeend', '<template data-rpf="B:a">A</template>');
+    window.$RT = -1e6;
+    document.dispatchEvent(new window.Event('DOMContentLoaded'));
+    jest.runOnlyPendingTimers();
+    expect(document.getElementById('root').textContent).toBe('A');
+  });
+
+  describe('late stylesheets', () => {
+    const sheet = (href, precedence, media) =>
+      '<link rel="stylesheet" href="' +
+      href +
+      '" data-precedence="' +
+      precedence +
+      '"' +
+      (media ? ' media="' + media + '"' : '') +
+      ' blocking="render">';
+
+    const hrefs = () =>
+      Array.from(document.head.children).map(
+        n => n.getAttribute('href') || n.getAttribute('data-href'),
+      );
+
+    async function loaded(href, type) {
+      document
+        .querySelector('link[href="' + href + '"]')
+        .dispatchEvent(new window.Event(type || 'load'));
+      // Promise.all, and the reaction that queues the patches.
+      for (let i = 0; i < 5; i++) {
+        await Promise.resolve();
+      }
+      window.$RT = -1e6;
+      jest.runOnlyPendingTimers();
+    }
+
+    beforeEach(() => {
+      window.eval(hoistDeclarativePatchStyles);
+      window.matchMedia = query => ({matches: query !== 'print'});
+      document.head.innerHTML =
+        sheet('a.css', 'a') +
+        '<style data-precedence="b" data-href="b">b{}</style>';
+    });
+
+    it('moves a stylesheet to its precedence and waits for it to load', async () => {
+      shell(pending('B:a', 'fa'));
+      patch(sheet('a2.css', 'a') + '<template for="B:a">A</template>');
+      expect(hrefs()).toEqual(['a.css', 'a2.css', 'b']);
+      expect(document.body.querySelector('link')).toBe(null);
+      // Not revealed and not client rendered while the stylesheet loads.
+      expect(document.body.textContent).toBe('fa');
+      expect(document.body.firstChild.data).toBe('$?');
+      await loaded('a2.css');
+      expect(visible()).toBe('A');
+    });
+
+    it('puts a new precedence behind every other', async () => {
+      shell(pending('B:a', 'fa'));
+      patch(sheet('c.css', 'c') + '<template for="B:a">A</template>');
+      expect(hrefs()).toEqual(['a.css', 'b', 'c.css']);
+      await loaded('c.css');
+      expect(visible()).toBe('A');
+    });
+
+    it('reveals when a stylesheet fails to load', async () => {
+      shell(pending('B:a', 'fa'));
+      patch(sheet('a2.css', 'a') + '<template for="B:a">A</template>');
+      await loaded('a2.css', 'error');
+      expect(visible()).toBe('A');
+    });
+
+    it('does not wait for a stylesheet whose media does not match', () => {
+      shell(pending('B:a', 'fa'));
+      patch(
+        sheet('print.css', 'a', 'print') + '<template for="B:a">A</template>',
+      );
+      expect(hrefs()).toEqual(['a.css', 'print.css', 'b']);
+      expect(visible()).toBe('A');
+    });
+
+    it('keeps the order of patches behind one that waits for a stylesheet', async () => {
+      shell(pending('B:1', 'fp'));
+      patch(
+        sheet('a2.css', 'a') +
+          '<template for="B:1">[' +
+          pending('B:2', 'fc') +
+          ']</template>',
+      );
+      // The patch of the child arrives while the parent still waits.
+      patch('<template for="B:2">child</template>');
+      expect(document.body.textContent).toBe('fp');
+      await loaded('a2.css');
+      expect(visible()).toBe('[child]');
+      expect(document.querySelectorAll('template').length).toBe(0);
+    });
+
+    it('keeps a stylesheet that already applies until its copy has loaded', async () => {
+      // No moveBefore here, so moving the link would load it again and leave what the
+      // parser already revealed without its styles in the meantime.
+      document.body.innerHTML = sheet('a2.css', 'a') + pending('B:a', 'fa');
+      const applied = document.body.firstChild;
+      Object.defineProperty(applied, 'sheet', {value: {}});
+      window.$RP();
+      patch('<template for="B:a">A</template>');
+      expect(hrefs()).toEqual(['a.css', 'a2.css', 'b']);
+      expect(applied.parentNode).toBe(document.body);
+      await loaded('a2.css');
+      expect(applied.parentNode).toBe(null);
+      expect(document.querySelectorAll('link[href="a2.css"]').length).toBe(1);
+      expect(document.body.textContent).toBe('A');
+    });
+
+    it('waits when the stylesheets and the sentinel are seen by the observer', async () => {
+      shell(pending('B:a', 'fa'));
+      stream(sheet('a2.css', 'a') + '<template for="B:a">A</template><!---->');
+      await parserYields();
+      expect(hrefs()).toEqual(['a.css', 'a2.css', 'b']);
+      jest.runOnlyPendingTimers();
+      expect(document.body.textContent).toBe('fa');
+      await loaded('a2.css');
+      expect(visible()).toBe('A');
+    });
   });
 
   it('patches without a view transition unless $RV was upgraded', () => {

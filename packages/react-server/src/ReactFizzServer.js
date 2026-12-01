@@ -4207,6 +4207,41 @@ function trackPostpone(
     return;
   }
 
+  if (
+    enableFizzDeclarativePatching &&
+    supportsDeclarativePatching(
+      request.resumableState,
+      request.renderState,
+      task.formatContext,
+    )
+  ) {
+    // A <template for> patch replaces the whole range of its boundary, and nothing
+    // can fill in a hole of content that a patch brought in without a script. So
+    // a declarative boundary is not prerendered in pieces: nothing but its fallback
+    // is in the prelude (see flushPartialBoundary), and resuming renders all of its
+    // content again, like it does for a shell that postponed.
+    let boundaryNode: void | ReplayNode;
+    if (boundary.status === PENDING) {
+      boundaryNode = trackPostponedBoundary(
+        request,
+        trackedPostpones,
+        boundary,
+      );
+    } else if (boundary.status === POSTPONED && boundary.tracked !== null) {
+      const contentKeyPath = boundary.tracked.contentKeyPath;
+      if (contentKeyPath !== null) {
+        boundaryNode = trackedPostpones.workingMap.get(contentKeyPath);
+      }
+    }
+    if (boundaryNode !== undefined) {
+      // Resume from the root of the content. The holes below it that were tracked
+      // before this one, nested boundaries included, are rendered with it.
+      boundaryNode[2].length = 0;
+      boundaryNode[3] = boundary.rootSegmentID;
+    }
+    return;
+  }
+
   // $FlowFixMe[invalid-compare]
   if (boundary !== null && boundary.status === PENDING) {
     const boundaryNode = trackPostponedBoundary(
@@ -6263,6 +6298,47 @@ function flushDeclarativeClientRenderedBoundary(
   );
 }
 
+// A declarative patch writes its hoistables in front of its content, so everything the
+// boundaries nested in it are going to hoist while they flush has to be known before
+// the first byte is written. This mirrors the choices flushSegment makes. Where that
+// choice depends on how many bytes were flushed so far, it assumes the boundary is
+// inlined: hoisting something early is harmless since it is only written once.
+function hoistNestedHoistables(
+  request: Request,
+  segment: Segment,
+  hoistableState: HoistableState,
+): void {
+  const boundary = segment.boundary;
+  if (boundary !== null && boundary.status !== CLIENT_RENDERED) {
+    if (boundary.status !== COMPLETED) {
+      // Flushed as a pending boundary. Its fallback is part of this patch.
+      hoistHoistables(hoistableState, boundary.fallbackState);
+    } else if (
+      !isEligibleForOutlining(request, boundary) ||
+      !(
+        hasSuspenseyContent(
+          boundary.contentState,
+          /* flushingInShell */ false,
+        ) || boundary.defer
+      )
+    ) {
+      // May be inlined, and then its content is flushed in the place of its fallback.
+      hoistHoistables(hoistableState, boundary.contentState);
+      const completedSegments = boundary.completedSegments;
+      if (completedSegments.length === 1) {
+        hoistNestedHoistables(request, completedSegments[0], hoistableState);
+      }
+      return;
+    }
+  }
+  if (segment.status === COMPLETED) {
+    const children = segment.children;
+    for (let i = 0; i < children.length; i++) {
+      hoistNestedHoistables(request, children[i], hoistableState);
+    }
+  }
+}
+
 function flushSegmentContainer(
   request: Request,
   destination: Destination,
@@ -6276,6 +6352,7 @@ function flushSegmentContainer(
     boundary.declarative
   ) {
     request.declarativePatchesWritten = true;
+    hoistNestedHoistables(request, segment, hoistableState);
     writeStartDeclarativePatch(
       destination,
       request.renderState,
@@ -6346,6 +6423,13 @@ function flushPartialBoundary(
   if (enableFizzDeclarativePatching && boundary.declarative) {
     // A <template for> patch is applied the moment it is parsed, so a declarative
     // boundary is never revealed in pieces. It flushes whole when it completes.
+    const togetherRow = boundary.row;
+    if (togetherRow !== null && togetherRow.together) {
+      // The boundary may have finished its own work before its fallback was flushed,
+      // when it was not known to be declarative yet and so could not resolve its row.
+      // Nothing else is going to complete to try again, so this is the time.
+      tryToResolveTogetherRow(request, togetherRow);
+    }
     return true;
   }
   flushedByteSize = boundary.byteSize; // Start counting bytes
@@ -6916,6 +7000,13 @@ function addToReplayParent(
       ] as ReplayNode;
       workingMap.set(parentKeyPath, parentNode);
       addToReplayParent(parentNode, parentKeyPath[0], trackedPostpones);
+    } else if (
+      enableFizzDeclarativePatching &&
+      typeof parentNode[3] === 'number'
+    ) {
+      // A declarative boundary that resumes from the root of its content (see
+      // trackPostpone). This hole is inside of it, and will be rendered with it.
+      return;
     }
     parentNode[2].push(node);
   }
