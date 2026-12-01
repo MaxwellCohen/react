@@ -6661,16 +6661,18 @@ function holdForLateStubbedRows(
   request.pendingChunks++;
   // The entry is reachable from the global registry until it is claimed, and
   // must not keep the request alive (see releaseStubbedRowsWhenCollected).
+  // The claimer settles from its own render, so the late rows are written in
+  // the request's context instead, like a ping.
   if (typeof WeakRef === 'function') {
     const weakRequest = new WeakRef(request);
     entry.settle = () => {
       const strongRequest = weakRequest.deref();
       if (strongRequest !== undefined) {
-        settleStubbedRows(strongRequest);
+        runInRequestContext(strongRequest, settleStubbedRows);
       }
     };
   } else {
-    entry.settle = settleStubbedRows.bind(null, request);
+    entry.settle = () => runInRequestContext(request, settleStubbedRows);
   }
 }
 
