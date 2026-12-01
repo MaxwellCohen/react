@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # To post the install command on the pull request.
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       # Closure Compiler needs the same Java as runtime_build_and_test.yml.
@@ -39,4 +41,34 @@ jobs:
           grep -q 'enableFizzDeclarativePatching: boolean = false;' $flags
           sed -i 's/enableFizzDeclarativePatching: boolean = false;/enableFizzDeclarativePatching: boolean = true;/' $flags
       - run: yarn build react/index,react/jsx,react/compiler-runtime,react-dom/index,react-dom/client,react-dom/src/server,react-dom/unstable_server-external-runtime,scheduler --type=NODE,BUN,BROWSER_SCRIPT -r=experimental
-      - run: npx pkg-pr-new publish ./build/oss-experimental/react ./build/oss-experimental/react-dom ./build/oss-experimental/scheduler
+      # pkg.pr.new's own comment is turned off: it lists one command per package and
+      # uses short URLs, which only resolve for the repository named in package.json.
+      - run: npx pkg-pr-new publish --comment=off ./build/oss-experimental/react ./build/oss-experimental/react-dom ./build/oss-experimental/scheduler
+      - name: Comment the install command
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          marker='<!-- runtime-preview-packages -->'
+          url=https://pkg.pr.new/$REPO
+          {
+            echo "$marker"
+            echo '### Try this pull request'
+            echo
+            echo '```sh'
+            echo "npm i $url/react@$PR $url/react-dom@$PR $url/scheduler@$PR"
+            echo '```'
+            echo
+            echo 'An experimental build of `react`, `react-dom` and `scheduler` with `enableFizzDeclarativePatching` turned on. These URLs follow the latest commit. To pin this one, replace `@'"$PR"'` with `@'"${SHA:0:7}"'`.'
+            echo
+            echo "_commit: ${SHA:0:7}_"
+          } > comment.md
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq "map(select(.body | startswith(\"$marker\"))) | .[0].id // empty" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md > /dev/null
+          else
+            gh api --method POST "repos/$REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
+          fi
