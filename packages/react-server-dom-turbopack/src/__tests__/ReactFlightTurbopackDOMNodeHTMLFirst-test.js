@@ -90,4 +90,51 @@ describe('ReactFlightTurbopackDOMNode HTML-first Flight', () => {
     expect(text).toContain('$J');
     expect(text).not.toContain('static-heading');
   });
+
+  it('writes late rows in the async context the request was created in', async () => {
+    const {AsyncLocalStorage} = require('async_hooks');
+    const {Writable} = require('stream');
+    const ReactServerDOMClient = require('react-server-dom-turbopack/client.edge');
+    const storage = new AsyncLocalStorage();
+
+    // The consumer in this process reads the bytes from a web stream, so it
+    // claims the rows and settles them in its own context.
+    let controller;
+    const bytes = new ReadableStream({
+      start(c) {
+        controller = c;
+      },
+    });
+    const writes = [];
+    const out = new Writable({
+      write(chunk, encoding, callback) {
+        writes.push({text: chunk.toString(), store: storage.getStore()});
+        controller.enqueue(new Uint8Array(chunk));
+        callback();
+      },
+      final(callback) {
+        controller.close();
+        callback();
+      },
+    });
+    const finished = new Promise(resolve => out.on('finish', resolve));
+    await serverAct(() => {
+      storage.run('request', () =>
+        ReactServerDOMServer.renderToPipeableStream(
+          ReactServer.createElement(App),
+          turbopackMap,
+          {htmlFirst: true},
+        ).pipe(out),
+      );
+      storage.run('other', () =>
+        ReactServerDOMClient.createFromReadableStream(bytes, {
+          serverConsumerManifest: {moduleMap: null, moduleLoading: null},
+        }),
+      );
+    });
+    await finished;
+    // Nothing rendered the stub to HTML, so its row is written late.
+    const late = writes.find(write => write.text.includes('static-heading'));
+    expect(late.store).toBe('request');
+  });
 });
