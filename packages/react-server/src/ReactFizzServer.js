@@ -6381,7 +6381,11 @@ function flushSegmentContainer(
       segment.parentFormatContext,
     );
     flushSegment(request, destination, segment, hoistableState);
-    return writeEndDeclarativePatch(destination, request.renderState);
+    return writeEndDeclarativePatch(
+      destination,
+      request.renderState,
+      segment.parentFormatContext,
+    );
   }
   writeStartSegment(
     destination,

@@ -664,8 +664,6 @@ export function listenToFormSubmissionsForReplaying() {
   });
 }
 
-const XHTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
-const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const PROCESSING_INSTRUCTION_NODE = 7;
 
 // Declarative patching ($RP).
@@ -688,9 +686,9 @@ const PROCESSING_INSTRUCTION_NODE = 7;
 // of the hidden segment. The server writes <script>$RP()</script> instead of the
 // sentinel when a group needs a helper that this script defines first.
 //
-// A patch that only this runtime can apply correctly (content in SVG or MathML, which
-// the parser would create as HTML elements) is written as <template data-rpf="B:n">.
-// No parser applies that one.
+// Content in SVG or MathML is written as <template data-rpf="B:n"> with the content
+// inside an <svg> or <math> wrapper, which makes the parser create it in the right
+// namespace. No parser applies that one: this runtime inserts the wrapper's children.
 
 // id → start marker, or null once the boundary was patched or errored. An id that is
 // not in here was never a boundary of React.
@@ -803,7 +801,8 @@ function takeDeclarativeBoundary(id) {
 
 // Queues one completely parsed <template for> for reveal.
 function queueDeclarativePatch(template) {
-  const id = template.getAttribute('for') || template.getAttribute('data-rpf');
+  const forId = template.getAttribute('for');
+  const id = forId || template.getAttribute('data-rpf');
   if (!DECLARATIVE_FOR.test(id)) {
     return;
   }
@@ -821,12 +820,14 @@ function queueDeclarativePatch(template) {
   }
   const marker = start.nextSibling;
   let content = template.content;
-  // Optional helpers that the server only sends when a patch needs them.
-  if (window['$RPN']) {
-    content = window['$RPN'](content, marker.parentNode);
-  }
+  // An optional helper that the server only sends when a patch needs it.
   if (window['$RPH']) {
     window['$RPH'](content.childNodes);
+  }
+  if (!forId) {
+    // SVG or MathML content. It is in the <svg> or <math> wrapper that the patch
+    // ends with (late styles come before it).
+    content = content.lastChild;
   }
   // The boundaries that are still pending in this content.
   collectDeclarativeMarkers(content);
@@ -973,46 +974,6 @@ export function patchDeclarativeBoundaries(root) {
     );
     queueDeclarativePatches(declarativePatches.length);
   });
-}
-
-// $RPN. Template content is parsed as HTML. For a boundary inside SVG or MathML it has
-// to be parsed again in the namespace of its parent (HTML integration points
-// excluded). Returns the node that holds the content to insert.
-export function fixDeclarativeNamespaces(content, parent) {
-  const namespace = parent.namespaceURI;
-  const name = parent.localName;
-  if (
-    !namespace ||
-    namespace === XHTML_NAMESPACE ||
-    name === 'foreignObject' ||
-    name === 'desc' ||
-    name === 'title'
-  ) {
-    return content;
-  }
-  const holder = document.createElementNS(namespace, name);
-  holder.appendChild(content);
-  if (namespace === SVG_NAMESPACE) {
-    // The HTML parser turned <image> into <img>, which breaks out of SVG when it is
-    // parsed again. Turn those back, except in <foreignObject> where <img> is HTML.
-    const images = holder.querySelectorAll('img');
-    for (let i = 0; i < images.length; i++) {
-      const img = images[i];
-      let ancestor = img.parentNode;
-      while (ancestor !== holder && ancestor.localName !== 'foreignobject') {
-        ancestor = ancestor.parentNode;
-      }
-      if (ancestor === holder) {
-        const image = document.createElementNS(SVG_NAMESPACE, 'image');
-        for (let j = 0; j < img.attributes.length; j++) {
-          image.setAttribute(img.attributes[j].name, img.attributes[j].value);
-        }
-        img.parentNode.replaceChild(image, img);
-      }
-    }
-  }
-  holder.innerHTML = holder.innerHTML;
-  return holder;
 }
 
 // $RPH. Moves the late resources among `nodes` to where their precedence puts them:

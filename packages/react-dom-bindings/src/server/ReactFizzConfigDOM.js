@@ -88,7 +88,6 @@ import {
   formReplaying as formReplayingRuntime,
   markShellTime,
   patchDeclarativeBoundaries as patchDeclarativeBoundariesFunction,
-  fixDeclarativeNamespaces as fixDeclarativeNamespacesFunction,
   hoistDeclarativePatchStyles as hoistDeclarativePatchStylesFunction,
 } from './fizz-instruction-set/ReactDOMFizzInstructionSetInlineCodeStrings';
 
@@ -140,8 +139,7 @@ const SentMarkShellTime /*                */ = 0b001000000;
 const NeedUpgradeToViewTransitions /*     */ = 0b010000000;
 const SentUpgradeToViewTransitions /*     */ = 0b100000000;
 const SentPatchDeclarativeFunction /*     */ = 0b1000000000;
-const SentPatchNamespaceFunction /*       */ = 0b10000000000;
-const SentPatchStyleHoistFunction /*      */ = 0b100000000000;
+const SentPatchStyleHoistFunction /*      */ = 0b10000000000;
 
 type NonceOption =
   | string
@@ -243,7 +241,6 @@ export type RenderState = {
   // Set while flushing declarative patches that need the optional $RP helpers, or
   // that have to wait for a stylesheet. Consumed when the group is ended: these
   // groups end with a script instead of the sentinel.
-  needDeclarativeNamespaceFix: boolean,
   needDeclarativeStyleHoist: boolean,
 
   // We allow the legacy renderer to extend this object.
@@ -576,7 +573,6 @@ export function createRenderState(
     stylesToHoist: false,
     declarativePatching:
       enableFizzDeclarativePatching && declarativePatching === true,
-    needDeclarativeNamespaceFix: false,
     needDeclarativeStyleHoist: false,
   };
 
@@ -4821,6 +4817,10 @@ const startDeclarativeScriptPatch1 = stringToPrecomputedChunk(
   '<template data-rpf="',
 );
 const startDeclarativePatch2 = stringToPrecomputedChunk('">');
+const startDeclarativePatchSVG = stringToPrecomputedChunk('<svg>');
+const endDeclarativePatchSVG = stringToPrecomputedChunk('</svg>');
+const startDeclarativePatchMathML = stringToPrecomputedChunk('<math>');
+const endDeclarativePatchMathML = stringToPrecomputedChunk('</math>');
 const endDeclarativePatch = stringToPrecomputedChunk('</template>');
 const declarativeStyleOpen1 = stringToPrecomputedChunk(' data-precedence="');
 const declarativeStyleOpen2 = stringToPrecomputedChunk('" data-href="');
@@ -4863,14 +4863,13 @@ export function writeStartDeclarativePatch(
     renderState.needDeclarativeStyleHoist = true;
   });
 
-  if (
-    formatContext.insertionMode === SVG_MODE ||
-    formatContext.insertionMode === MATHML_MODE
-  ) {
-    // Template content is parsed as HTML, so a parser that applies this patch would
-    // create HTML elements where SVG or MathML ones belong. It is written in the form
-    // that only $RP applies, which needs the namespace reparse helper for it.
-    renderState.needDeclarativeNamespaceFix = true;
+  const insertionMode = formatContext.insertionMode;
+  if (insertionMode === SVG_MODE || insertionMode === MATHML_MODE) {
+    // Template content is parsed as HTML, so SVG or MathML content is wrapped in an
+    // <svg> or <math> element that puts the parser in the right namespace, like a
+    // segment of the script path (see writeStartSegment). A parser that applies the
+    // patch itself would insert that wrapper too, so this is written in the form
+    // that only $RP applies. $RP inserts the children of the wrapper.
     writeChunk(destination, startDeclarativeScriptPatch1);
   } else {
     writeChunk(destination, startDeclarativePatch1);
@@ -4908,6 +4907,12 @@ export function writeStartDeclarativePatch(
     hrefs.length = 0;
   });
 
+  // The wrapper comes last, after the styles, so that it is the last child.
+  if (insertionMode === SVG_MODE) {
+    writeChunk(destination, startDeclarativePatchSVG);
+  } else if (insertionMode === MATHML_MODE) {
+    writeChunk(destination, startDeclarativePatchMathML);
+  }
   return true;
 }
 
@@ -4996,9 +5001,6 @@ export function writeDeclarativeClientRenderedBoundary(
 const patchDeclarativeFunction = stringToChunk(
   patchDeclarativeBoundariesFunction,
 );
-const patchDeclarativeNamespaceFunction = stringToChunk(
-  fixDeclarativeNamespacesFunction,
-);
 const patchDeclarativeStyleHoistFunction = stringToChunk(
   hoistDeclarativePatchStylesFunction,
 );
@@ -5021,9 +5023,6 @@ export function writeDeclarativePatchSentinel(
   const instructions = resumableState.instructions;
   const needFunction =
     (instructions & SentPatchDeclarativeFunction) === NothingSent;
-  const needNamespaceFix =
-    renderState.needDeclarativeNamespaceFix &&
-    (instructions & SentPatchNamespaceFunction) === NothingSent;
   const needStyleHoist =
     renderState.needDeclarativeStyleHoist &&
     (instructions & SentPatchStyleHoistFunction) === NothingSent;
@@ -5031,11 +5030,10 @@ export function writeDeclarativePatchSentinel(
     enableViewTransition &&
     (instructions & NeedUpgradeToViewTransitions) !== NothingSent &&
     (instructions & SentUpgradeToViewTransitions) === NothingSent;
-  renderState.needDeclarativeNamespaceFix = false;
   renderState.needDeclarativeStyleHoist = false;
   if (
     !scriptFormat ||
-    !(needFunction || needNamespaceFix || needStyleHoist || needViewTransitions)
+    !(needFunction || needStyleHoist || needViewTransitions)
   ) {
     // The external runtime has every helper, and can not run an inline script.
     return writeChunkAndReturn(destination, patchDeclarativeSentinel);
@@ -5049,10 +5047,6 @@ export function writeDeclarativePatchSentinel(
     writeChunk(destination, patchDeclarativeFunction);
     writeChunk(destination, patchDeclarativeCall);
     writeChunk(destination, patchDeclarativeSeparator);
-  }
-  if (needNamespaceFix) {
-    resumableState.instructions |= SentPatchNamespaceFunction;
-    writeChunk(destination, patchDeclarativeNamespaceFunction);
   }
   if (needStyleHoist) {
     resumableState.instructions |= SentPatchStyleHoistFunction;
@@ -5073,7 +5067,14 @@ export function writeDeclarativePatchSentinel(
 export function writeEndDeclarativePatch(
   destination: Destination,
   renderState: RenderState,
+  formatContext: FormatContext,
 ): boolean {
+  // Closes the wrapper that writeStartDeclarativePatch opened.
+  if (formatContext.insertionMode === SVG_MODE) {
+    writeChunk(destination, endDeclarativePatchSVG);
+  } else if (formatContext.insertionMode === MATHML_MODE) {
+    writeChunk(destination, endDeclarativePatchMathML);
+  }
   const writeMore = writeChunkAndReturn(destination, endDeclarativePatch);
   return writeBootstrap(destination, renderState) && writeMore;
 }

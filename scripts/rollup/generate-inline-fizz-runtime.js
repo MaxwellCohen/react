@@ -46,10 +46,6 @@ const config = [
     wrap: true,
   },
   {
-    entry: 'ReactDOMFizzInlinePatchBoundaryNamespaces.js',
-    exportName: 'fixDeclarativeNamespaces',
-  },
-  {
     entry: 'ReactDOMFizzInlinePatchBoundaryStyles.js',
     exportName: 'hoistDeclarativePatchStyles',
   },
@@ -109,10 +105,10 @@ async function main() {
   // couldn't figure it out. Good enough for now. This only affects the inline
   // Fizz runtime, and should break immediately if there were a mistake, so I'm
   // not too worried about it.
-  // Keep window.$RPN / window.$RPH: they are optional helpers and a bare
-  // `$RPN` read throws when the server has not emitted them yet.
+  // Keep window.$RPH: it is an optional helper and a bare `$RPH` read throws
+  // when the server has not emitted it yet.
   outputCode = outputCode.replace(
-    /window\.(\$(?!RPN\b|RPH\b)[A-z0-9_]*|matchMedia)/g,
+    /window\.(\$(?!RPH\b)[A-z0-9_]*|matchMedia)/g,
     (_, variableName) => variableName
   );
 

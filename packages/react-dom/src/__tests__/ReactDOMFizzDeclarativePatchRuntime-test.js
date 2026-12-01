@@ -15,7 +15,6 @@
 
 let JSDOM;
 let patchDeclarativeBoundaries;
-let fixDeclarativeNamespaces;
 let hoistDeclarativePatchStyles;
 let upgradeToViewTransitions;
 
@@ -27,7 +26,6 @@ describe('$RP runtime (polyfill path)', () => {
     JSDOM = require('jsdom').JSDOM;
     const strings = require('react-dom-bindings/src/server/fizz-instruction-set/ReactDOMFizzInstructionSetInlineCodeStrings');
     patchDeclarativeBoundaries = strings.patchDeclarativeBoundaries;
-    fixDeclarativeNamespaces = strings.fixDeclarativeNamespaces;
     hoistDeclarativePatchStyles = strings.hoistDeclarativePatchStyles;
     // $RP reveals with $RV, so it is upgraded like the script path.
     upgradeToViewTransitions = strings.completeBoundaryUpgradeToViewTransitions;
@@ -37,8 +35,8 @@ describe('$RP runtime (polyfill path)', () => {
     );
     window = jsdom.window;
     document = window.document;
-    // Base bootstrap only — SVG/style helpers are installed by tests that need them,
-    // matching the server emitting $RPN/$RPH only when a patch requires them.
+    // Base bootstrap only — the style helper is installed by tests that need it,
+    // matching the server emitting $RPH only when a patch requires it.
     window.eval(patchDeclarativeBoundaries);
   });
 
@@ -270,37 +268,39 @@ describe('$RP runtime (polyfill path)', () => {
     expect(visible()).toBe('done');
   });
 
-  it('reparses patched children into the SVG namespace', () => {
-    window.eval(fixDeclarativeNamespaces);
+  it('inserts the children of the <svg> wrapper in the SVG namespace', () => {
     shell('<svg>' + pending('B:a', '<circle r="1"></circle>') + '</svg>');
     const svg = document.querySelector('svg');
-    patch('<template for="B:a"><circle r="2"></circle></template>');
+    patch(
+      '<template data-rpf="B:a"><svg><circle r="2"></circle></svg></template>',
+    );
     expect(document.querySelector('svg')).toBe(svg);
+    expect(document.querySelectorAll('svg').length).toBe(1);
     expect(visible()).toBe('<svg><circle r="2"></circle></svg>');
     const circle = document.querySelector('circle');
     expect(circle.namespaceURI).toBe('http://www.w3.org/2000/svg');
   });
 
-  it('keeps a boundary inside reparsed SVG content patchable', () => {
-    window.eval(fixDeclarativeNamespaces);
+  it('keeps a boundary inside wrapped SVG content patchable', () => {
     shell('<svg>' + pending('B:a', '<circle r="1"></circle>') + '</svg>');
     patch(
-      '<template for="B:a"><g>' +
+      '<template data-rpf="B:a"><svg><g>' +
         pending('B:b', '<circle r="2"></circle>') +
-        '</g></template>',
+        '</g></svg></template>',
     );
-    patch('<template for="B:b"><circle r="3"></circle></template>');
+    patch(
+      '<template data-rpf="B:b"><svg><circle r="3"></circle></svg></template>',
+    );
     expect(visible()).toBe('<svg><g><circle r="3"></circle></g></svg>');
     expect(document.querySelector('circle').namespaceURI).toBe(
       'http://www.w3.org/2000/svg',
     );
   });
 
-  it('restores <image> that the HTML parser turned into <img> inside SVG', () => {
-    window.eval(fixDeclarativeNamespaces);
+  it('keeps <image> inside the <svg> wrapper an SVG element', () => {
     shell('<svg>' + pending('B:a', '<circle r="1"></circle>') + '</svg>');
     patch(
-      '<template for="B:a"><g><img href="a.png"><foreignObject><img src="b.png"></foreignObject></g></template>',
+      '<template data-rpf="B:a"><svg><g><image href="a.png"></image><foreignObject><img src="b.png"></foreignObject></g></svg></template>',
     );
     const image = document.querySelector('svg image');
     expect(image.namespaceURI).toBe('http://www.w3.org/2000/svg');
@@ -324,9 +324,11 @@ describe('$RP runtime (polyfill path)', () => {
   });
 
   it('applies a patch that only it can apply, which the parser is not given', () => {
-    window.eval(fixDeclarativeNamespaces);
+    window.eval(hoistDeclarativePatchStyles);
     shell('<svg>' + pending('B:a', '<circle r="1"></circle>') + '</svg>');
-    patch('<template data-rpf="B:a"><circle r="2"></circle></template>');
+    patch(
+      '<template data-rpf="B:a"><style data-precedence="a" data-href="z">z{}</style><svg><circle r="2"></circle></svg></template>',
+    );
     expect(visible()).toBe('<svg><circle r="2"></circle></svg>');
     expect(document.querySelector('circle').namespaceURI).toBe(
       'http://www.w3.org/2000/svg',
@@ -338,7 +340,10 @@ describe('$RP runtime (polyfill path)', () => {
     shell('<div id="root">' + pending('B:a', 'fa') + '</div>');
     document
       .getElementById('root')
-      .insertAdjacentHTML('beforeend', '<template data-rpf="B:a">A</template>');
+      .insertAdjacentHTML(
+        'beforeend',
+        '<template data-rpf="B:a"><svg>A</svg></template>',
+      );
     window.$RT = -1e6;
     document.dispatchEvent(new window.Event('DOMContentLoaded'));
     jest.runOnlyPendingTimers();

@@ -186,8 +186,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     expect(out).not.toContain('$RC=');
     expect(out).not.toContain('$RC(');
     expect(out).not.toContain('<div hidden id="S:');
-    // Plain HTML patches do not pull in the optional SVG/style helpers.
-    expect(out).not.toContain('$RPN=');
+    // Plain HTML patches do not pull in the optional style helper.
     expect(out).not.toContain('$RPH=');
     expect(out).not.toContain('innerHTML');
   });
@@ -275,21 +274,22 @@ describe('ReactDOMFizzServer declarative patching', () => {
     );
     const out = await r.finish(['svg', 'math', 'item-0']);
     // A parser would create the SVG and MathML content as HTML elements, so those
-    // two are not <template for>: only $RP applies them, with $RPN, which the script
-    // that ends their group in the place of the sentinel defines.
+    // two are wrapped in <svg> / <math> and are not <template for>: only $RP applies
+    // them, by inserting the children of the wrapper. That needs no extra helper.
     expect(occurrences(out, '<template for=')).toBe(1);
     expect(occurrences(out, '<?start')).toBe(3);
     expect(out).toContain(
-      '<template data-rpf="B:0"><circle r="2"></circle></template>',
+      '<template data-rpf="B:0"><svg><circle r="2"></circle></svg></template>',
     );
-    expect(out).toContain('<template data-rpf="B:1"><mi>x</mi></template>');
+    expect(out).toContain(
+      '<template data-rpf="B:1"><math><mi>x</mi></math></template>',
+    );
     expect(out).toContain('<template for="B:2"><p class="item">');
     expect(out).not.toContain('$RC(');
-    expect(occurrences(out, '$RPN=')).toBe(1);
-    expect(out).toContain('innerHTML');
-    expect(out).toMatch(
-      /<\/template><script>window\.\$RPN=[^]*\$RP\(\)<\/script>/,
-    );
+    expect(out).not.toContain('innerHTML');
+    // Their group ends with the sentinel, like any other.
+    expect(occurrences(out, '<script')).toBe(1);
+    expect(out).toContain('</template><!---->');
   });
 
   // @gate enableViewTransition
