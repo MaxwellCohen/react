@@ -1725,6 +1725,9 @@ function commitDeletionEffectsOnFiber(
         deletedFiber,
       );
       offscreenSubtreeWasHidden = prevOffscreenSubtreeWasHidden;
+      if (enableSuspendedMemoReuse) {
+        releaseSuspendedMounts(deletedFiber.stateNode);
+      }
       break;
     }
     case ViewTransitionComponent: {
