@@ -267,7 +267,6 @@ import {
   collectSuspendedMounts,
   stashSuspendedMounts,
   releaseSuspendedMounts,
-  finishRenderSuspendedMounts,
 } from './ReactFiberHooks';
 import {DefaultAsyncDispatcher} from './ReactFiberAsyncDispatcher';
 import {
@@ -1411,10 +1410,13 @@ function finishConcurrentRender(
       // until we receive more data.
       if (enableSuspendedMemoReuse) {
         // Let the retry reuse what mounted in this attempt.
+        root._suspendedMountsLanes =
+          root._suspendedMounts == null
+            ? lanes
+            : mergeLanes(root._suspendedMountsLanes as any, lanes);
         stashSuspendedMounts(
           root,
           collectSuspendedMounts(root.current.alternate),
-          false,
         );
       }
       if (enableProfilerTimer && enableComponentPerformanceTrack) {
@@ -2215,10 +2217,6 @@ function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
   pendingEffectsLanes = NoLanes;
 
   resetWorkInProgressStack();
-  if (enableSuspendedMemoReuse) {
-    // Whatever the previous render saved was never committed.
-    finishRenderSuspendedMounts(false);
-  }
   workInProgressRoot = root;
   const rootWorkInProgress = createWorkInProgress(root.current, null);
   workInProgress = rootWorkInProgress;
@@ -3731,11 +3729,12 @@ function commitRoot(
     updatedLanes,
     suspendedRetryLanes,
   );
-  if (enableSuspendedMemoReuse) {
-    finishRenderSuspendedMounts(true);
-    if (root.suspendedLanes === NoLanes) {
-      releaseSuspendedMounts(root);
-    }
+  if (
+    enableSuspendedMemoReuse &&
+    ((root._suspendedMountsLanes as any) & ~remainingLanes) !== NoLanes
+  ) {
+    // A Transition that saved mounts has finished.
+    releaseSuspendedMounts(root);
   }
 
   // Reset this before firing side effects so we can detect recursive updates.

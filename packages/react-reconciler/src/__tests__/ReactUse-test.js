@@ -1639,6 +1639,79 @@ describe('ReactUse', () => {
     assertLog(['Async text requested [A]', 'Loading...']);
   });
 
+  // @gate enableSuspendedMemoReuse
+  it("keeps a suspended transition's useMemo promise across an unrelated commit", async () => {
+    let setLabel;
+    function Label() {
+      const [label, _setLabel] = useState('');
+      setLabel = _setLabel;
+      return <Text text={'Label' + label} />;
+    }
+    function App({text}) {
+      const promise = useMemo(() => getAsyncText(text), [text]);
+      return <Text text={use(promise)} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<Label />));
+    assertLog(['Label']);
+
+    // There is no boundary, so the transition suspends without committing.
+    await act(() =>
+      startTransition(() =>
+        root.render(
+          <>
+            <Label />
+            <App text="A" />
+          </>,
+        ),
+      ),
+    );
+    assertLog(['Label', 'Async text requested [A]']);
+
+    // An urgent update commits while the transition is still suspended. The
+    // transition restarts and does not request A again.
+    await act(() => setLabel('!'));
+    assertLog(['Label!', 'Label!']);
+    expect(root).toMatchRenderedOutput('Label!');
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['Label!', 'A']);
+    expect(root).toMatchRenderedOutput('Label!A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('warns if the order of Hooks changes between a suspended render and its retry', async () => {
+    let isFirstRender = true;
+    function App() {
+      if (isFirstRender) {
+        isFirstRender = false;
+        useState(0);
+      } else {
+        useRef(null);
+      }
+      const promise = useMemo(() => getAsyncText('A'), []);
+      return <Text text={use(promise)} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() =>
+      root.render(
+        <Suspense fallback={<Text text="Loading..." />}>
+          <App />
+        </Suspense>,
+      ),
+    );
+    assertLog(['Async text requested [A]', 'Loading...']);
+    // The warning fires when React prerenders the suspended component again.
+    assertConsoleErrorDev([
+      'React has detected a change in the order of Hooks called by App ' +
+        'between a suspended render and its retry. Values saved from the ' +
+        'suspended render may be given to the wrong Hook.\n' +
+        '    in App (at **)',
+    ]);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+  });
+
   it('load multiple nested Suspense boundaries', async () => {
     const promiseA = getAsyncText('A');
     const promiseB = getAsyncText('B');

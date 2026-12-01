@@ -2406,11 +2406,8 @@ function updateSuspenseComponent(
 
       const next = bailoutOffscreenComponent(null, primaryChildFragment);
       if (suspendedMounts !== null) {
-        stashSuspendedMounts(
-          primaryChildFragment.stateNode,
-          suspendedMounts,
-          true,
-        );
+        // Not counted until the fallback commits.
+        primaryChildFragment.stateNode._suspendedMounts = suspendedMounts;
       }
       return next;
     } else if (enableCPUSuspense && nextProps.defer === true) {
@@ -2538,11 +2535,7 @@ function updateSuspenseComponent(
         primaryChildFragment,
       );
       if (suspendedMounts !== null) {
-        stashSuspendedMounts(
-          primaryChildFragment.stateNode,
-          suspendedMounts,
-          false,
-        );
+        stashSuspendedMounts(primaryChildFragment.stateNode, suspendedMounts);
       }
       return next;
     } else {
