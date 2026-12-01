@@ -20,7 +20,9 @@ export const enableUpdaterTracking: boolean = false;
 export const enableLegacyCache: boolean = true;
 export const enableAsyncIterableChildren: boolean = false;
 export const enableFlightWeakThenables: boolean = false;
+export const enableFlightTee: boolean = false;
 export const enableFlightObjectReferences: boolean = false;
+export const enableFlightLedgers: boolean = false;
 export const enableTaint: boolean = true;
 export const disableCommentsAsDOMContainers: boolean = true;
 export const disableInputAttributeSyncing: boolean = false;
@@ -59,8 +61,6 @@ export const enableInfiniteRenderLoopDetectionForceThrow: boolean = false;
 export const enableConditionalUseWarning: boolean = false;
 
 export const enableReactTestRendererWarning: boolean = false;
-export const disableLegacyMode: boolean = true;
-
 export const enableObjectFiber: boolean = false;
 
 export const enableYieldingBeforePassive: boolean = false;
