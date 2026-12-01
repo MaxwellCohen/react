@@ -1080,10 +1080,20 @@ function stubForTee(
     }
     entry.rows.set(id, value);
   };
+  // The thenable may notify in its settler's context, like a ping, so the late
+  // rows are written in the request's own.
   htmlFirstDone.then(
-    settleStubbedRows.bind(null, request, false),
-    settleStubbedRows.bind(null, request, true),
+    () => runInRequestContext(request, settleRenderedStubbedRows),
+    () => runInRequestContext(request, settleAllStubbedRows),
   );
+}
+
+function settleRenderedStubbedRows(request: Request): void {
+  settleStubbedRows(request, false);
+}
+
+function settleAllStubbedRows(request: Request): void {
+  settleStubbedRows(request, true);
 }
 
 function teeWireRow(request: Request, row: string): void {
