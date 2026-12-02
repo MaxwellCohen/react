@@ -671,8 +671,8 @@ export function listenToFormSubmissionsForReplaying() {
 // browser with native support applies the template to the range as it parses.
 //
 // With scripts, $RP() runs once after the shell. It indexes the start markers by id
-// and swaps the ones that are processing instructions for the comment that a browser
-// without native support parses them as. A comment is not a target for the parser, so
+// and renames the attribute of the ones that are processing instructions, from name
+// to id. Without its name a marker is not a target for the parser, so
 // the browser leaves each patch in the document as an inert <template for>, and reveals
 // can be batched behind the same throttle as $RC.
 //
@@ -710,7 +710,6 @@ function collectDeclarativeMarkers(root) {
   // document has to update every live NodeIterator each time a node is removed.
   const walker = declarativeDocument.createTreeWalker(root, 192);
   let node;
-  let unmatchedEnds = 0;
   while ((node = walker.nextNode())) {
     // Only a processing instruction has a target.
     const target = node['target'];
@@ -726,17 +725,12 @@ function collectDeclarativeMarkers(root) {
       start &&
       start.nodeType === COMMENT_NODE &&
       start.data === SUSPENSE_PENDING_START_DATA;
-    if (target && (isMarker || (unmatchedEnds && data === '?end '))) {
-      // A comment is not a target for the parser. The <?end> is swapped as well:
-      // moving a processing instruction into the document is far slower than
-      // moving a comment, and this one would move with the fallback or the content.
-      unmatchedEnds += isMarker ? 1 : -1;
-      const comment = declarativeDocument.createComment(data);
-      node.replaceWith(comment);
-      // The walker continues from the comment.
-      walker.currentNode = node = comment;
-    }
     if (isMarker) {
+      if (target) {
+        // The parser applies a patch to the <?start> with its name. Renamed, the
+        // range is not a target for the parser, and it is revealed from here.
+        node.data = 'id' + node.data.slice(4);
+      }
       declarativeMarkers.set(match[1], node);
     }
   }
