@@ -722,7 +722,10 @@ function collectDeclarativeMarkers(root) {
     const start = node.previousSibling;
     // React writes the marker right behind the <!--$?--> of its boundary.
     const isMarker =
-      match && start && start.data === SUSPENSE_PENDING_START_DATA;
+      match &&
+      start &&
+      start.nodeType === COMMENT_NODE &&
+      start.data === SUSPENSE_PENDING_START_DATA;
     if (target && (isMarker || (unmatchedEnds && data === '?end '))) {
       // A comment is not a target for the parser. The <?end> is swapped as well:
       // moving a processing instruction into the document is far slower than
