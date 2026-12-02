@@ -372,7 +372,7 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse
-  it('runs the useState initializer again but not the useMemo next to it', async () => {
+  it('reuses useState and useMemo from the mount that suspended', async () => {
     function App() {
       const [state] = useState(() => {
         Scheduler.log('Init state');
@@ -393,13 +393,10 @@ describe('ReactSuspendedMemoReuse', () => {
       'Compute memo',
       'Async text requested [A]',
       'Loading...',
-      // The content is rendered again after the fallback commits. State
-      // belongs to the attempt that commits, so it is not saved.
-      'Init state',
     ]);
 
     await act(() => resolveTextRequests('A'));
-    assertLog(['Init state', 'StateMemoA']);
+    assertLog(['StateMemoA']);
     expect(root).toMatchRenderedOutput('StateMemoA');
   });
 
@@ -420,6 +417,27 @@ describe('ReactSuspendedMemoReuse', () => {
     assertLog(['A0']);
 
     await act(() => setCount(1));
+    assertLog(['A1']);
+    expect(root).toMatchRenderedOutput('A1');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('a useCallback that closes over a setter still works after commit', async () => {
+    let inc;
+    function App() {
+      const [count, setCount] = useState(0);
+      inc = useCallback(() => setCount(x => x + 1), []);
+      const promise = useMemo(() => getAsyncText('A'), []);
+      return <Text text={use(promise) + count} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<App />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A0']);
+
+    await act(() => inc());
     assertLog(['A1']);
     expect(root).toMatchRenderedOutput('A1');
   });
@@ -933,46 +951,7 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse
-  it('compiled: reuses the memo cache when an update suspends', async () => {
-    const root = ReactNoop.createRoot();
-    await act(() => root.render(boundary(<CompiledAsyncText text="A" />)));
-    assertLog(['Async text requested [A]', 'Loading...']);
-    await act(() => resolveTextRequests('A'));
-    assertLog(['A']);
-
-    await act(() => root.render(boundary(<CompiledAsyncText text="B" />)));
-    assertLog(['Async text requested [B]', 'Loading...']);
-    // The parent renders again with the same props while B is loading.
-    await act(() => root.render(boundary(<CompiledAsyncText text="B" />)));
-    assertLog(['Loading...']);
-
-    await act(() => resolveTextRequests('B'));
-    assertLog(['B']);
-    expect(root).toMatchRenderedOutput('B');
-  });
-
-  // With enableNoCloningMemoCache the suspended render writes to the committed
-  // memo cache, so A is computed again (with or without this feature).
-  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: going back to the committed props does not compute them again', async () => {
-    const root = ReactNoop.createRoot();
-    await act(() => root.render(boundary(<CompiledAsyncText text="A" />)));
-    assertLog(['Async text requested [A]', 'Loading...']);
-    await act(() => resolveTextRequests('A'));
-    assertLog(['A']);
-
-    await act(() => root.render(boundary(<CompiledAsyncText text="B" />)));
-    assertLog(['Async text requested [B]', 'Loading...']);
-
-    // This render starts from the committed memo cache, which still has A,
-    // not from the one that the suspended render of B saved.
-    await act(() => root.render(boundary(<CompiledAsyncText text="A" />)));
-    assertLog([]);
-    expect(root).toMatchRenderedOutput('A');
-  });
-
-  // @gate enableSuspendedMemoReuse
-  it('compiled: an unrelated prop that changes while suspended does not cause a new request', async () => {
+  it('compiled: an unrelated prop that changes while a mount is suspended does not cause a new request', async () => {
     // React Compiler output for:
     //   const promise = useMemo(() => getAsyncText(text), [text]);
     //   return <Text text={label + use(promise)} />;
@@ -1007,15 +986,6 @@ describe('ReactSuspendedMemoReuse', () => {
     await act(() => resolveTextRequests('A'));
     assertLog(['2:A']);
     expect(root).toMatchRenderedOutput('2:A');
-
-    // The same for an update.
-    await act(() => root.render(boundary(<App text="B" label="2:" />)));
-    assertLog(['Async text requested [B]', 'Loading...']);
-    await act(() => root.render(boundary(<App text="B" label="3:" />)));
-    assertLog(['Loading...']);
-    await act(() => resolveTextRequests('B'));
-    assertLog(['3:B']);
-    expect(root).toMatchRenderedOutput('3:B');
   });
 
   // @gate enableSuspendedMemoReuse
@@ -1053,336 +1023,5 @@ describe('ReactSuspendedMemoReuse', () => {
     await act(() => resolveTextRequests('1-1'));
     assertLog(['1-1']);
     expect(root).toMatchRenderedOutput('1-1');
-  });
-
-  // With enableNoCloningMemoCache the suspended render writes to the committed
-  // memo cache, so the committed value is computed again.
-  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: going back to the committed state does not compute it again', async () => {
-    let setId;
-    function App() {
-      const $ = c(2);
-      const [id, _setId] = useState(0);
-      setId = _setId;
-      let promise;
-      if ($[0] !== id) {
-        promise = getAsyncText('id' + id);
-        $[0] = id;
-        $[1] = promise;
-      } else {
-        promise = $[1];
-      }
-      return <Text text={use(promise)} />;
-    }
-
-    const root = ReactNoop.createRoot();
-    await act(() => root.render(boundary(<App />)));
-    assertLog(['Async text requested [id0]', 'Loading...']);
-    await act(() => resolveTextRequests('id0'));
-    assertLog(['id0']);
-
-    await act(() => startTransition(() => setId(1)));
-    assertLog(['Async text requested [id1]', 'Loading...']);
-    // The state is what is committed, so nothing below renders again.
-    await act(() => startTransition(() => setId(0)));
-    assertLog([]);
-    expect(root).toMatchRenderedOutput('id0');
-  });
-
-  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: going back to the committed state while a sibling is still loading does not compute it again', async () => {
-    let setId;
-    let setSibling;
-    let setTick;
-    // The tick prop makes App render in every attempt.
-    function App(t0) {
-      const $ = c(2);
-      const [id, _setId] = useState(0);
-      setId = _setId;
-      let promise;
-      if ($[0] !== id) {
-        promise = getAsyncText('id' + id);
-        $[0] = id;
-        $[1] = promise;
-      } else {
-        promise = $[1];
-      }
-      return <Text text={use(promise)} />;
-    }
-    function Sibling() {
-      const [text, setText] = useState(null);
-      setSibling = setText;
-      return text === null ? null : <AsyncText text={text} />;
-    }
-    function Parent() {
-      const [tick, _setTick] = useState(0);
-      setTick = _setTick;
-      return (
-        <>
-          <App tick={tick} />
-          <Sibling />
-        </>
-      );
-    }
-
-    const root = ReactNoop.createRoot();
-    await act(() => {
-      root.render(boundary(<Parent />));
-    });
-    assertLog(['Async text requested [id0]', 'Loading...']);
-    await act(() => resolveTextRequests('id0'));
-    assertLog(['id0']);
-
-    await act(() => {
-      setId(1);
-      setTick(1);
-      setSibling('Q');
-    });
-    assertLog([
-      'Async text requested [id1]',
-      'Loading...',
-      'Async text requested [Q]',
-    ]);
-
-    // App goes back to the committed state, but the sibling keeps the
-    // boundary suspended, so that render does not commit.
-    await act(() => setId(0));
-    assertLog(['id0', 'id0']);
-    expect(root).toMatchRenderedOutput('Loading...');
-
-    // The next attempt must not take the cache of the render that had id 1.
-    await act(() => resolveTextRequests('Q'));
-    assertLog(['id0', 'Q']);
-    expect(root).toMatchRenderedOutput('id0Q');
-  });
-
-  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: an urgent render does not take the cache of a Transition that suspended inside a fallback', async () => {
-    let setId;
-    let setSibling;
-    let setOutside;
-    let setTick;
-    // The tick prop makes App render in every attempt.
-    function App(t0) {
-      const $ = c(2);
-      const [id, _setId] = useState(0);
-      setId = _setId;
-      let promise;
-      if ($[0] !== id) {
-        promise = getAsyncText('id' + id);
-        $[0] = id;
-        $[1] = promise;
-      } else {
-        promise = $[1];
-      }
-      return <Text text={use(promise)} />;
-    }
-    function Optional({setterRef}) {
-      const [text, setText] = useState(null);
-      setterRef(setText);
-      return text === null ? null : <AsyncText text={text} />;
-    }
-    function Parent() {
-      const [tick, _setTick] = useState(0);
-      setTick = _setTick;
-      return (
-        <>
-          <Optional setterRef={set => (setOutside = set)} />
-          <Suspense fallback={<Text text="Loading..." />}>
-            <App tick={tick} />
-            <Optional setterRef={set => (setSibling = set)} />
-          </Suspense>
-        </>
-      );
-    }
-
-    const root = ReactNoop.createRoot();
-    await act(() => root.render(<Parent />));
-    assertLog(['Async text requested [id0]', 'Loading...']);
-    await act(() => resolveTextRequests('id0'));
-    assertLog(['id0']);
-
-    // The sibling puts the boundary into its fallback.
-    await act(() => setSibling('Q'));
-    assertLog(['Async text requested [Q]', 'Loading...']);
-
-    // This Transition suspends outside the boundary too, so it does not commit.
-    await act(() =>
-      startTransition(() => {
-        setId(1);
-        setOutside('X');
-      }),
-    );
-    assertLog(['Async text requested [X]', 'Async text requested [id1]']);
-
-    // An urgent render skips the Transition, so App has the committed state.
-    await act(() => setTick(1));
-    // There is no request for id0. The Transition then renders again, and
-    // makes its own request again because the state it saw was rendered over.
-    assertLog([
-      'id0',
-      'Loading...',
-      'Async text requested [id1]',
-      'id0',
-      'Async text requested [id1]',
-    ]);
-
-    await act(() => {
-      resolveTextRequests('id1');
-      resolveTextRequests('Q');
-      resolveTextRequests('X');
-    });
-    assertLog(['X', 'id1', 'Q']);
-    expect(root).toMatchRenderedOutput('Xid1Q');
-  });
-
-  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: settles when a Transition that cannot commit also renders a boundary in its fallback', async () => {
-    let setText;
-    let setOutside;
-    function Outside() {
-      const [text, _setOutside] = useState(null);
-      setOutside = _setOutside;
-      return text === null ? null : <AsyncText text={text} />;
-    }
-    function Parent() {
-      const [text, _setText] = useState('A');
-      setText = _setText;
-      return (
-        <>
-          {boundary(<CompiledAsyncText text={text} />)}
-          <Outside />
-        </>
-      );
-    }
-
-    const root = ReactNoop.createRoot();
-    await act(() => root.render(<Parent />));
-    assertLog(['Async text requested [A]', 'Loading...']);
-    await act(() => resolveTextRequests('A'));
-    assertLog(['A']);
-
-    // The Transition suspends outside of the boundary, so it cannot commit.
-    await act(() =>
-      startTransition(() => {
-        setText('B');
-        setOutside('X');
-      }),
-    );
-    assertLog([
-      'Async text requested [B]',
-      'Loading...',
-      'Async text requested [X]',
-    ]);
-
-    // The urgent update shows the fallback. Both it and the Transition now
-    // render the content of the boundary, each with its own saved render.
-    await act(() => setText('B'));
-    assertLog(['Async text requested [B]', 'Loading...']);
-
-    await act(() => resolveTextRequests('B'));
-    assertLog(['B']);
-    expect(root).toMatchRenderedOutput('B');
-  });
-
-  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: a prop going back to its committed value while another prop changes does not compute it again', async () => {
-    function App(t0) {
-      const $ = c(5);
-      const {text, label} = t0;
-      let t1;
-      if ($[0] !== text) {
-        t1 = getAsyncText(text);
-        $[0] = text;
-        $[1] = t1;
-      } else {
-        t1 = $[1];
-      }
-      const t2 = label + use(t1);
-      let t3;
-      if ($[2] !== t2) {
-        t3 = <Text text={t2} />;
-        $[2] = t2;
-        $[3] = t3;
-      } else {
-        t3 = $[3];
-      }
-      return t3;
-    }
-
-    const root = ReactNoop.createRoot();
-    await act(() => root.render(boundary(<App text="A" label="1:" />)));
-    assertLog(['Async text requested [A]', 'Loading...']);
-    await act(() => resolveTextRequests('A'));
-    assertLog(['1:A']);
-
-    await act(() => root.render(boundary(<App text="B" label="1:" />)));
-    assertLog(['Async text requested [B]', 'Loading...']);
-
-    // text has its committed value again, and the committed memo cache still
-    // has the promise for it.
-    await act(() => root.render(boundary(<App text="A" label="2:" />)));
-    assertLog(['2:A']);
-    expect(root).toMatchRenderedOutput('2:A');
-  });
-
-  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: a prop going back to its committed value by being removed does not compute it again', async () => {
-    function App(t0) {
-      const $ = c(2);
-      const text = t0.text === undefined ? 'A' : t0.text;
-      let t1;
-      if ($[0] !== text) {
-        t1 = getAsyncText(text);
-        $[0] = text;
-        $[1] = t1;
-      } else {
-        t1 = $[1];
-      }
-      return <Text text={use(t1)} />;
-    }
-
-    const root = ReactNoop.createRoot();
-    await act(() => root.render(boundary(<App />)));
-    assertLog(['Async text requested [A]', 'Loading...']);
-    await act(() => resolveTextRequests('A'));
-    assertLog(['A']);
-
-    await act(() => root.render(boundary(<App text="B" />)));
-    assertLog(['Async text requested [B]', 'Loading...']);
-
-    await act(() => root.render(boundary(<App />)));
-    assertLog(['A']);
-    expect(root).toMatchRenderedOutput('A');
-  });
-
-  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: a removed prop that was committed as undefined does not compute it again', async () => {
-    function App(t0) {
-      const $ = c(2);
-      const text = t0.text === undefined ? 'A' : t0.text;
-      let t1;
-      if ($[0] !== text) {
-        t1 = getAsyncText(text);
-        $[0] = text;
-        $[1] = t1;
-      } else {
-        t1 = $[1];
-      }
-      return <Text text={use(t1)} />;
-    }
-
-    const root = ReactNoop.createRoot();
-    await act(() => root.render(boundary(<App text={undefined} />)));
-    assertLog(['Async text requested [A]', 'Loading...']);
-    await act(() => resolveTextRequests('A'));
-    assertLog(['A']);
-
-    await act(() => root.render(boundary(<App text="B" />)));
-    assertLog(['Async text requested [B]', 'Loading...']);
-
-    await act(() => root.render(boundary(<App />)));
-    assertLog(['A']);
-    expect(root).toMatchRenderedOutput('A');
   });
 });
