@@ -565,10 +565,26 @@ export function renderWithHooks<Props, SecondArg>(
         : null;
     if (suspended !== null) {
       nextReusableHook = suspended.memoizedState;
-      // Compiler memo cache is only reused on mount. Reusing it on update needs
-      // the committed-vs-suspended checks that this change deliberately omits.
       const memoCache = suspended.memoCache;
-      if (memoCache !== null && current === null) {
+      if (
+        memoCache !== null &&
+        // An update takes over the cache only if it is that same render
+        // again. Otherwise it may be going back to what is committed, and the
+        // cache that was cloned from the committed one has that.
+        (current === null ||
+          (suspended.updateLanes === getUpdateLanes() &&
+            // Nothing has committed for this component since.
+            suspended.committedMemoCache ===
+              (current.updateQueue !== null
+                ? (current.updateQueue as any).memoCache
+                : null) &&
+            !hasPropGoneBack(suspended.props, current.memoizedProps, props) &&
+            !checkIfContextChanged({
+              lanes: NoLanes,
+              firstContext: suspended.firstContext,
+            }) &&
+            hasSameState(suspended.memoizedState, current)))
+      ) {
         // Only the cache is shared with that render. The rest of the queue,
         // such as its effects, belongs to a fiber that was thrown away.
         memoCache.index = 0;
@@ -1029,6 +1045,13 @@ export function saveSuspendedRenders(
         fiber: f,
         lanes,
         updateLanes: getUpdateLanes(),
+        committedMemoCache:
+          current !== null && current.updateQueue !== null
+            ? (current.updateQueue as any).memoCache
+            : null,
+        props: f.pendingProps,
+        firstContext:
+          f.dependencies !== null ? f.dependencies.firstContext : null,
         memoizedState: f.memoizedState,
         memoCache:
           updateQueue !== null && updateQueue.memoCache != null
@@ -1093,6 +1116,57 @@ function findSuspendedRender(
 // A retry of a boundary processes the same updates in another lane.
 function getUpdateLanes(): Lanes {
   return removeLanes(getEntangledRenderLanes(), RetryLanes | OffscreenLane);
+}
+
+// Whether a prop that the suspended render changed has its committed value
+// again, so that the committed memo cache has what depends on it.
+function hasPropGoneBack(
+  suspendedProps: any,
+  committedProps: any,
+  props: any,
+): boolean {
+  if (committedProps === null) {
+    return false;
+  }
+  for (const key in props) {
+    if (
+      !is(props[key], suspendedProps[key]) &&
+      is(props[key], committedProps[key])
+    ) {
+      return true;
+    }
+  }
+  // A prop can also go back by being removed.
+  for (const key in suspendedProps) {
+    if (
+      !(key in props) &&
+      suspendedProps[key] !== undefined &&
+      committedProps[key] === undefined
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether the state of this component is still what the suspended render had:
+// no update has been added since, and no later render computed another state.
+function hasSameState(suspendedHook: Hook | null, current: Fiber): boolean {
+  let hook: Hook | null = current.memoizedState;
+  while (hook !== null && suspendedHook !== null) {
+    const queue = hook.queue;
+    if (
+      queue !== null &&
+      queue.lastRenderedReducer != null &&
+      (queue.pending !== null ||
+        !is(queue.lastRenderedState, suspendedHook.memoizedState))
+    ) {
+      return false;
+    }
+    hook = hook.next;
+    suspendedHook = suspendedHook.next;
+  }
+  return true;
 }
 
 // Suspended renders are grouped by the indices of the fibers above them, so
