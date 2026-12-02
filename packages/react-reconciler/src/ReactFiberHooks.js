@@ -1315,6 +1315,40 @@ function getFallbackBoundary(): Fiber | null {
   return null;
 }
 
+// A dehydrated boundary that falls back to client rendering hands the renders
+// saved while it hydrated to the holder its client render uses. They are found
+// by position, and released the way anything else saved there is.
+export function inheritHydratingSuspendedRenders(state: SuspenseState): void {
+  const renders = state._suspendedRenders;
+  if (renders == null) {
+    return;
+  }
+  const root: FiberRoot = getWorkInProgressRoot() as any;
+  const holder = getSuspendedRendersHolder(root);
+  if (holder === state) {
+    return;
+  }
+  const lanes = getWorkInProgressRootRenderLanes();
+  let target = holder._suspendedRenders;
+  if (target == null) {
+    target = holder._suspendedRenders = new Map();
+  }
+  renders.forEach((bucket, hash) => {
+    let targetBucket = target.get(hash);
+    if (targetBucket === undefined) {
+      targetBucket = [];
+      target.set(hash, targetBucket);
+    }
+    for (let i = 0; i < bucket.length; i++) {
+      const suspended = bucket[i];
+      if (!targetBucket.some(other => other.fiber === suspended.fiber)) {
+        // What is on the root belongs to the lanes that render it.
+        targetBucket.push(holder === root ? {...suspended, lanes} : suspended);
+      }
+    }
+  });
+}
+
 // A boundary that switches to its fallback takes over what suspended inside
 // it, which was saved on the root (or an outer boundary) while the boundary was
 // not hidden yet. It gets its own copy of only those entries, so the two

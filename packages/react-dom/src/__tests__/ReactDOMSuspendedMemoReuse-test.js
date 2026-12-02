@@ -335,12 +335,47 @@ describe('ReactDOMSuspendedMemoReuse', () => {
     });
     expect(data.requests).toEqual(['a']);
     await data.resolveAll();
-    // Hydration fails on the text, and the boundary renders on the client.
-    // The client render of the boundary suspends once, and reuses its promise.
+    // Hydration fails on the text, and the boundary renders on the client
+    // with the promise of the hydration attempt.
     await data.resolveAll();
     expect(container.textContent).toBe('client a');
     expect(recoverable.length).toBeGreaterThan(0);
-    expect(data.requests).toEqual(['a', 'a']);
+    expect(data.requests).toEqual(['a']);
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('client renders a boundary that errors after a suspended hydration', async () => {
+    const data = setupData();
+    let shouldThrow = false;
+    function Child({id}) {
+      const p = useMemo(() => data.fetch(id), [id]);
+      const value = use(p);
+      if (shouldThrow) {
+        shouldThrow = false;
+        throw new Error('hydration error');
+      }
+      return <span>{value}</span>;
+    }
+    function App() {
+      return (
+        <Suspense fallback="Loading">
+          <Child id="a" />
+        </Suspense>
+      );
+    }
+    serverRender(<App />);
+
+    data.isServer = false;
+    await act(() => {
+      ReactDOMClient.hydrateRoot(container, <App />, {
+        onRecoverableError() {},
+      });
+    });
+    expect(data.requests).toEqual(['a']);
+    shouldThrow = true;
+    await data.resolveAll();
+    expect(container.textContent).toBe('a');
+    expect(data.requests).toEqual(['a']);
   });
 
   function renderToPipeable(element) {

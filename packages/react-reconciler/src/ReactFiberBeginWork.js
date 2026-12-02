@@ -213,6 +213,7 @@ import {
 import {
   renderWithHooks,
   inheritSuspendedRenders,
+  inheritHydratingSuspendedRenders,
   checkDidRenderIdHook,
   bailoutHooks,
   replaySuspendedComponentWithHooks,
@@ -2731,6 +2732,9 @@ function retrySuspenseComponentWithoutHydrating(
   // mounted but this is a new fiber.
   primaryChildFragment.flags |= Placement;
   workInProgress.memoizedState = null;
+  if (enableSuspendedMemoReuse) {
+    inheritHydratingSuspendedRenders(current.memoizedState);
+  }
 
   return primaryChildFragment;
 }
