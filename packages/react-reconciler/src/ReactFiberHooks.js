@@ -92,7 +92,6 @@ import {
   getShellBoundary,
 } from './ReactFiberSuspenseContext';
 import shallowEqual from 'shared/shallowEqual';
-import assign from 'shared/assign';
 import {
   LayoutStatic as LayoutStaticEffect,
   Passive as PassiveEffect,
@@ -549,7 +548,16 @@ export function renderWithHooks<Props, SecondArg>(
     const root: FiberRoot = getWorkInProgressRoot() as any;
     const holder = getSuspendedRendersHolder(root);
     const lanes = getWorkInProgressRootRenderLanes();
-    const suspended = findSuspendedRender(holder, root, workInProgress, lanes);
+    const suspended =
+      holder._suspendedRenders != null
+        ? findSuspendedRender(
+            holder,
+            root,
+            workInProgress,
+            lanes,
+            getPositionHash(workInProgress),
+          )
+        : null;
     if (suspended !== null) {
       nextReusableHook = suspended.memoizedState;
       const memoCache = suspended.memoCache;
@@ -569,7 +577,7 @@ export function renderWithHooks<Props, SecondArg>(
               lanes: NoLanes,
               firstContext: suspended.firstContext,
             }) &&
-            !hasNewUpdate(current)))
+            hasSameState(suspended.memoizedState, current)))
       ) {
         // Only the cache is shared with that render. The rest of the queue,
         // such as its effects, belongs to a fiber that was thrown away.
@@ -996,13 +1004,23 @@ export function saveSuspendedRenders(
   sourceFiber: Fiber,
   lanes: Lanes,
 ): void {
-  // Above a boundary that keeps showing its fallback, everything completes.
-  // Otherwise the whole render may be thrown away, so save up to the root.
-  const boundary = getFallbackBoundary();
   const holder = getSuspendedRendersHolder(root);
-  for (let f: Fiber | null = sourceFiber; f !== boundary; f = f.return) {
-    if (f === null) {
-      break;
+  const path = [];
+  for (let f: Fiber | null = sourceFiber; f !== null; f = f.return) {
+    path.push(f);
+  }
+  // Above a boundary that keeps showing its fallback, everything completes.
+  // Otherwise the whole render may be thrown away, so save from the root.
+  const boundary = getFallbackBoundary();
+  let isBelowBoundary = boundary === null;
+  let hash = 0;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const f = path[i];
+    // The same value that getPositionHash computes going up.
+    hash = (Math.imul(hash, 31) + f.index) | 0;
+    if (!isBelowBoundary) {
+      isBelowBoundary = f === boundary;
+      continue;
     }
     const current = f.alternate;
     if (
@@ -1029,20 +1047,19 @@ export function saveSuspendedRenders(
             ? updateQueue.memoCache
             : null,
       };
-      // Replace what an earlier render saved for this position.
-      const suspended = findSuspendedRender(holder, root, f, lanes);
-      if (suspended !== null) {
-        assign(suspended, entry);
+      let renders = holder._suspendedRenders;
+      if (renders == null) {
+        renders = holder._suspendedRenders = new Map();
+      }
+      const bucket = renders.get(hash);
+      if (bucket === undefined) {
+        renders.set(hash, [entry]);
       } else {
-        const renders =
-          holder._suspendedRenders || (holder._suspendedRenders = new Map());
-        const hash = getPositionHash(f);
-        const bucket = renders.get(hash);
-        if (bucket === undefined) {
-          renders.set(hash, [entry]);
-        } else {
-          bucket.push(entry);
-        }
+        // Replace what an earlier render saved for this position.
+        const index = bucket.indexOf(
+          findSuspendedRender(holder, root, f, lanes, hash) as any,
+        );
+        bucket[index === -1 ? bucket.length : index] = entry;
       }
     }
   }
@@ -1055,11 +1072,13 @@ function findSuspendedRender(
   root: FiberRoot,
   fiber: Fiber,
   lanes: Lanes,
+  hash: number,
 ): SuspendedRender | null {
   const renders = holder._suspendedRenders;
-  const bucket = renders != null ? renders.get(getPositionHash(fiber)) : null;
+  const bucket = renders != null ? renders.get(hash) : null;
   if (bucket != null) {
-    for (let i = 0; i < bucket.length; i++) {
+    // The most recent one first.
+    for (let i = bucket.length - 1; i >= 0; i--) {
       const suspended = bucket[i];
       if (
         (holder !== root || includesSomeLane(suspended.lanes, lanes)) &&
@@ -1072,26 +1091,34 @@ function findSuspendedRender(
   return null;
 }
 
-// Whether this component has state updates that no render has processed yet.
-function hasNewUpdate(current: Fiber): boolean {
+// Whether the state of this component is still what the suspended render had:
+// no update has been added since, and no later render computed another state.
+function hasSameState(suspendedHook: Hook | null, current: Fiber): boolean {
   let hook: Hook | null = current.memoizedState;
-  while (hook !== null) {
-    if (hook.queue !== null && hook.queue.pending != null) {
-      return true;
+  while (hook !== null && suspendedHook !== null) {
+    const queue = hook.queue;
+    if (
+      queue !== null &&
+      queue.lastRenderedReducer != null &&
+      (queue.pending !== null ||
+        !is(queue.lastRenderedState, suspendedHook.memoizedState))
+    ) {
+      return false;
     }
     hook = hook.next;
+    suspendedHook = suspendedHook.next;
   }
-  return false;
+  return true;
 }
 
-// Suspended renders are grouped by the indices of the nearest fibers, so that
-// finding one does not get slower as more of them are saved.
+// Suspended renders are grouped by the indices of the fibers above them, so
+// that finding one does not get slower as more of them are saved.
 function getPositionHash(fiber: Fiber): number {
   let hash = 0;
-  let f: Fiber | null = fiber;
-  for (let i = 0; i < 8 && f !== null; i++) {
-    hash = (hash * 31 + f.index) | 0;
-    f = f.return;
+  let power = 1;
+  for (let f: Fiber | null = fiber; f !== null; f = f.return) {
+    hash = (hash + Math.imul(f.index, power)) | 0;
+    power = Math.imul(power, 31);
   }
   return hash;
 }

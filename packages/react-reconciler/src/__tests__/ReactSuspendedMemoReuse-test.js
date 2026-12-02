@@ -307,26 +307,23 @@ describe('ReactSuspendedMemoReuse', () => {
     await act(() => {
       root.render(
         <Suspense fallback={<Text text="Loading outer..." />}>
-          <Suspense fallback={<AsyncText text="Fallback" />}>
-            <AsyncText text="Content" />
+          <Suspense fallback={<AsyncText text="Same" />}>
+            <AsyncText text="Same" />
           </Suspense>
         </Suspense>,
       );
     });
+    // The deps are equal, but these are two components, so two requests.
     assertLog([
-      'Async text requested [Content]',
-      'Async text requested [Fallback]',
+      'Async text requested [Same]',
+      'Async text requested [Same]',
       'Loading outer...',
     ]);
     expect(root).toMatchRenderedOutput('Loading outer...');
 
-    await act(() => resolveTextRequests('Fallback'));
-    assertLog(['Fallback']);
-    expect(root).toMatchRenderedOutput('Fallback');
-
-    await act(() => resolveTextRequests('Content'));
-    assertLog(['Content']);
-    expect(root).toMatchRenderedOutput('Content');
+    await act(() => resolveTextRequests('Same'));
+    assertLog(['Same']);
+    expect(root).toMatchRenderedOutput('Same');
   });
 
   // @gate enableSuspendedMemoReuse
@@ -1090,5 +1087,72 @@ describe('ReactSuspendedMemoReuse', () => {
     await act(() => startTransition(() => setId(0)));
     assertLog([]);
     expect(root).toMatchRenderedOutput('id0');
+  });
+
+  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
+  it('compiled: going back to the committed state while a sibling is still loading does not compute it again', async () => {
+    let setId;
+    let setSibling;
+    let setTick;
+    // The tick prop makes App render in every attempt.
+    function App(t0) {
+      const $ = c(2);
+      const [id, _setId] = useState(0);
+      setId = _setId;
+      let promise;
+      if ($[0] !== id) {
+        promise = getAsyncText('id' + id);
+        $[0] = id;
+        $[1] = promise;
+      } else {
+        promise = $[1];
+      }
+      return <Text text={use(promise)} />;
+    }
+    function Sibling() {
+      const [text, setText] = useState(null);
+      setSibling = setText;
+      return text === null ? null : <AsyncText text={text} />;
+    }
+    function Parent() {
+      const [tick, _setTick] = useState(0);
+      setTick = _setTick;
+      return (
+        <>
+          <App tick={tick} />
+          <Sibling />
+        </>
+      );
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => {
+      root.render(boundary(<Parent />));
+    });
+    assertLog(['Async text requested [id0]', 'Loading...']);
+    await act(() => resolveTextRequests('id0'));
+    assertLog(['id0']);
+
+    await act(() => {
+      setId(1);
+      setTick(1);
+      setSibling('Q');
+    });
+    assertLog([
+      'Async text requested [id1]',
+      'Loading...',
+      'Async text requested [Q]',
+    ]);
+
+    // App goes back to the committed state, but the sibling keeps the
+    // boundary suspended, so that render does not commit.
+    await act(() => setId(0));
+    assertLog(['id0', 'id0']);
+    expect(root).toMatchRenderedOutput('Loading...');
+
+    // The next attempt must not take the cache of the render that had id 1.
+    await act(() => resolveTextRequests('Q'));
+    assertLog(['id0', 'Q']);
+    expect(root).toMatchRenderedOutput('id0Q');
   });
 });
