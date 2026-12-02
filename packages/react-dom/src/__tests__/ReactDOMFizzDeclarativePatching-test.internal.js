@@ -384,7 +384,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     // group in the place of the sentinel.
     expect(occurrences(out, '$RPH=')).toBe(1);
     expect(out).toMatch(
-      /<\/template><script>[^<]*window\.\$RPH=[^]*\$RP\(\)<\/script>/,
+      /<\/template><script>[^<]*\$RPH=[^]*\$RP\(\)<\/script>/,
     );
     expect(out).not.toContain('<!---->');
   });

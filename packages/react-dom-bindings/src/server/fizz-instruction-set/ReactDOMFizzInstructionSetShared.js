@@ -664,8 +664,6 @@ export function listenToFormSubmissionsForReplaying() {
   });
 }
 
-const PROCESSING_INSTRUCTION_NODE = 7;
-
 // Declarative patching ($RP).
 //
 // A pending boundary is written as <!--$?--><?start name="B:n">fallback<?end><!--/$-->
@@ -693,11 +691,8 @@ const PROCESSING_INSTRUCTION_NODE = 7;
 // id → start marker, or null once the boundary was patched or errored. An id that is
 // not in here was never a boundary of React.
 const declarativeMarkers = new Map();
-// Set once a marker was a processing instruction: the browser parses them natively,
-// so a marker is never a comment and comments do not have to be walked.
-let declarativeNative = false;
 // Observes the element that the stream is appended to.
-let declarativeObserver = null;
+let declarativeObserver;
 // The patches that were parsed, or are being parsed, since the last sentinel.
 const declarativePatches = [];
 // The stylesheets that were written in front of those patches.
@@ -707,66 +702,44 @@ const declarativeSheets = [];
 const DECLARATIVE_ID = /^\?start name="([^"]*B:[\da-f]+)"$/;
 const DECLARATIVE_FOR = /B:[\da-f]+$/;
 
-// Indexes one <?start> marker. Returns true if the <?end> that follows it has to be
-// swapped as well.
-function registerDeclarativeMarker(node) {
-  const isInstruction = node.nodeType === PROCESSING_INSTRUCTION_NODE;
-  // What a browser without native support parses the instruction as. Anything else
-  // (another instruction, one of the many other comments of the shell) fails to match
-  // on its first characters.
-  const data = isInstruction
-    ? '?' + node['target'] + ' ' + node.data
-    : node.data;
-  const match = DECLARATIVE_ID.exec(data);
-  const start = node.previousSibling;
-  if (
-    match === null ||
-    // React writes the marker right behind the <!--$?--> of its boundary.
-    !start ||
-    start.nodeType !== COMMENT_NODE ||
-    start.data !== SUSPENSE_PENDING_START_DATA
-  ) {
-    return false;
-  }
-  let marker = node;
-  if (isInstruction) {
-    declarativeNative = true;
-    marker = document.createComment(data);
-    node.parentNode.replaceChild(marker, node);
-  }
-  declarativeMarkers.set(match[1], marker);
-  return isInstruction;
-}
-
+// Indexes the <?start> markers under `root`.
 function collectDeclarativeMarkers(root) {
-  // Processing instructions first. Only a browser that never produced one has its
-  // markers in comments. A TreeWalker and not a NodeIterator, because a document has
-  // to update every live NodeIterator each time a node is removed.
-  for (
-    let whatToShow = 64;
-    whatToShow !== 0;
-    whatToShow = declarativeNative || whatToShow === 128 ? 0 : 128
-  ) {
-    const walker = document.createTreeWalker(root, whatToShow);
-    let node = walker.nextNode();
-    let unmatchedEnds = 0;
-    while (node) {
-      // The node is replaced below, so move on first.
-      const next = walker.nextNode();
-      if (registerDeclarativeMarker(node)) {
-        unmatchedEnds++;
-      } else if (
-        unmatchedEnds !== 0 &&
-        node.nodeType === PROCESSING_INSTRUCTION_NODE &&
-        node['target'] === 'end'
-      ) {
-        // Moving a processing instruction into the document is far slower than
-        // moving a comment, and this one would move with the fallback or the content.
-        unmatchedEnds--;
-        node.parentNode.replaceChild(document.createComment('?end'), node);
-      }
-      node = next;
+  // A marker is a processing instruction in a browser that parses those, and a
+  // comment in every other one. A TreeWalker and not a NodeIterator, because a
+  // document has to update every live NodeIterator each time a node is removed.
+  const walker = document.createTreeWalker(root, 192);
+  let node = walker.nextNode();
+  let unmatchedEnds = 0;
+  while (node) {
+    // The node is replaced below, so move on first.
+    const next = walker.nextNode();
+    // Only a processing instruction has a target.
+    const target = node['target'];
+    // What a browser without native support parses the instruction as. Anything
+    // else (another instruction, one of the many other comments of the shell)
+    // fails to match on its first characters.
+    const data = target ? '?' + target + ' ' + node.data : node.data;
+    const match = DECLARATIVE_ID.exec(data);
+    const start = node.previousSibling;
+    // React writes the marker right behind the <!--$?--> of its boundary.
+    const isMarker =
+      match &&
+      start &&
+      start.nodeType === COMMENT_NODE &&
+      start.data === SUSPENSE_PENDING_START_DATA;
+    if (target && (isMarker || (unmatchedEnds && data === '?end '))) {
+      // A comment is not a target for the parser. The <?end> is swapped as well:
+      // moving a processing instruction into the document is far slower than
+      // moving a comment, and this one would move with the fallback or the content.
+      unmatchedEnds += isMarker ? 1 : -1;
+      const comment = document.createComment(data);
+      node.replaceWith(comment);
+      node = comment;
     }
+    if (isMarker) {
+      declarativeMarkers.set(match[1], node);
+    }
+    node = next;
   }
 }
 
@@ -775,19 +748,17 @@ function collectDeclarativeMarkers(root) {
 // errors once, and React removes the marker with the boundary when it client renders
 // it.
 function takeDeclarativeBoundary(id) {
-  let marker = declarativeMarkers.get(id);
-  if (marker === undefined) {
+  if (!declarativeMarkers.has(id)) {
     // The shell call was skipped, or this marker was parsed after it.
     collectDeclarativeMarkers(document);
-    marker = declarativeMarkers.get(id);
-    if (marker === undefined) {
-      return;
-    }
   }
-  declarativeMarkers.set(id, null);
-  // It was a <!--$?--> when the marker was indexed.
-  const start = marker && marker.previousSibling;
-  return start && start.data === SUSPENSE_PENDING_START_DATA ? start : null;
+  if (declarativeMarkers.has(id)) {
+    const marker = declarativeMarkers.get(id);
+    declarativeMarkers.set(id, null);
+    // It was a <!--$?--> when the marker was indexed.
+    const start = marker && marker.previousSibling;
+    return start && start.data === SUSPENSE_PENDING_START_DATA ? start : null;
+  }
 }
 
 // Queues one completely parsed <template for> for reveal.
@@ -802,10 +773,8 @@ function queueDeclarativePatch(template) {
     // Not a patch of React. It belongs to the page.
     return;
   }
-  if (template.parentNode) {
-    template.parentNode.removeChild(template);
-  }
-  if (start === null) {
+  template.remove();
+  if (!start) {
     // Dropped with its template.
     return;
   }
@@ -828,18 +797,15 @@ function queueDeclarativePatch(template) {
   batch.push(marker, content);
   if (batch.length === 2) {
     // The first patch of a batch schedules its reveal, like $RC does.
-    let revealed = false;
-    const reveal = () => {
-      if (!revealed) {
-        revealed = true;
+    // Scheduled twice below. Only the first call reveals.
+    let reveal = () => {
+      if (reveal) {
+        reveal = null;
         window['$RV'](batch);
       }
     };
-    if (typeof window['$RT'] !== 'number') {
-      requestAnimationFrame(reveal);
-      // WebKit throttles animation frames in iframes that are not visible.
-      setTimeout(reveal, 250);
-    } else {
+    // Undefined until the shell has painted. The inline script declares it.
+    if (window['$RT']) {
       const currentTime = performance.now();
       const msUntilTimeout =
         currentTime < TARGET_VANITY_METRIC &&
@@ -849,6 +815,10 @@ function queueDeclarativePatch(template) {
       // Always a timer, even for a low or negative delay, so that patches that are
       // parsed in the same task make the batch.
       setTimeout(reveal, msUntilTimeout);
+    } else {
+      requestAnimationFrame(reveal);
+      // WebKit throttles animation frames in iframes that are not visible.
+      setTimeout(reveal, 250);
     }
   }
 }
@@ -863,54 +833,53 @@ function trackDeclarativeSheet(node) {
   });
 }
 
-// Collects the patches among the nodes that were added to the stream. Returns how many
-// of the collected patches are known to be complete: the ones before a sentinel.
-// `parsing` is true for nodes that the parser has only just added: nothing has run
-// since, so a stylesheet among them has not finished loading or failed yet.
-function collectDeclarativePatches(lists, parsing) {
-  let complete = 0;
-  for (let i = 0; i < lists.length; i++) {
-    const added = lists[i].addedNodes;
-    for (let j = 0; j < added.length; j++) {
-      const node = added[j];
-      if (node.data === '') {
-        // The sentinel. The parser does not create any other node with empty data.
-        complete = declarativePatches.length;
-      } else if (node.nodeName === 'LINK') {
-        if (node.hasAttribute('data-precedence')) {
-          // A stylesheet that the patches behind it depend on. $RPH moves it to where
-          // its precedence puts it, and the patches wait for it to load.
-          if (parsing) {
-            trackDeclarativeSheet(node);
-          }
-          declarativeSheets.push(node);
+// Collects the patches among nodes that were added to the stream, and queues the
+// ones that are known to be complete: the ones before a sentinel. `parsing` is true
+// for nodes that the parser has only just added: nothing has run since, so a
+// stylesheet among them has not finished loading or failed yet.
+function collectDeclarativePatches(nodes, parsing) {
+  nodes.forEach(node => {
+    if (node.data === '') {
+      // The sentinel. The parser does not create any other node with empty data.
+      queueDeclarativePatches();
+    } else if (node.nodeName === 'LINK') {
+      if (node.hasAttribute('data-precedence')) {
+        // A stylesheet that the patches behind it depend on. $RPH moves it to where
+        // its precedence puts it, and the patches wait for it to load.
+        if (parsing) {
+          trackDeclarativeSheet(node);
         }
-      } else if (node.nodeName === 'TEMPLATE') {
-        if (node.hasAttribute('for') || node.hasAttribute('data-rpf')) {
-          declarativePatches.push(node);
-        } else if (node.hasAttribute('data-rcr')) {
-          // The boundary errored on the server: <template data-rcr id="E:B:n">, which
-          // also has the details. Let React client render it, like $RX does.
-          const start = takeDeclarativeBoundary(node.id.slice(2));
-          if (start) {
-            start.data = SUSPENSE_FALLBACK_START_DATA;
-            if (start['_reactRetry']) {
-              start['_reactRetry']();
-            }
+        declarativeSheets.push(node);
+      }
+    } else if (node.nodeName === 'TEMPLATE') {
+      if (node.hasAttribute('for') || node.hasAttribute('data-rpf')) {
+        declarativePatches.push(node);
+      } else if (node.hasAttribute('data-rcr')) {
+        // The boundary errored on the server: <template data-rcr id="E:B:n">, which
+        // also has the details. Let React client render it, like $RX does.
+        const start = takeDeclarativeBoundary(node.id.slice(2));
+        if (start) {
+          start.data = SUSPENSE_FALLBACK_START_DATA;
+          if (start['_reactRetry']) {
+            start['_reactRetry']();
           }
         }
       }
     }
-  }
-  return complete;
+  });
 }
 
-function queueDeclarativePatches(count) {
-  const patches = declarativePatches.splice(0, count);
+function collectDeclarativeRecords(records) {
+  records.forEach(record => {
+    collectDeclarativePatches(record.addedNodes, true);
+  });
+}
+
+// Queues every collected patch.
+function queueDeclarativePatches() {
+  const patches = declarativePatches.splice(0);
   const queue = () => {
-    for (let i = 0; i < patches.length; i++) {
-      queueDeclarativePatch(patches[i]);
-    }
+    patches.forEach(queueDeclarativePatch);
   };
   // The helper is defined by the script that ends the first group with a stylesheet.
   // It hoists the stylesheets and queues the patches once those have loaded. Until
@@ -926,26 +895,26 @@ function queueDeclarativePatches(count) {
 // is not the parent of the running script (the external runtime). A later call is
 // written after a group of patches in the place of the sentinel.
 export function patchDeclarativeBoundaries(root) {
-  if (declarativeObserver !== null) {
-    collectDeclarativePatches(declarativeObserver.takeRecords(), true);
-    queueDeclarativePatches(declarativePatches.length);
+  if (declarativeObserver) {
+    collectDeclarativeRecords(declarativeObserver.takeRecords());
+    queueDeclarativePatches();
     return;
   }
   const script = document.currentScript;
   root = root || (script && script.parentNode) || document.body;
   collectDeclarativeMarkers(document);
-  const observer = (declarativeObserver = new MutationObserver(records => {
-    queueDeclarativePatches(collectDeclarativePatches(records, true));
-  }));
+  const observer = (declarativeObserver = new MutationObserver(
+    collectDeclarativeRecords,
+  ));
   observer.observe(root, {childList: true});
-  // Patches that were parsed before this ran.
-  queueDeclarativePatches(
-    collectDeclarativePatches([{addedNodes: root.childNodes}]),
-  );
-  if (typeof window['$RT'] !== 'number') {
-    // Track the paint time of the shell, like markShellTime does for $RC.
+  // Patches that were parsed before this ran. A copy, because queueing a patch
+  // removes its template.
+  collectDeclarativePatches(Array.from(root.childNodes));
+  if (!window['$RT']) {
+    // Track the paint time of the shell, like markShellTime does for $RC. Revealing
+    // nothing sets it.
     requestAnimationFrame(() => {
-      window['$RT'] = performance.now();
+      window['$RV']([]);
     });
   }
   document.addEventListener('DOMContentLoaded', () => {
@@ -954,14 +923,10 @@ export function patchDeclarativeBoundaries(root) {
     observer.disconnect();
     // One that is already in the list is queued twice. The second time finds its
     // boundary taken and does nothing.
-    collectDeclarativePatches([
-      {
-        addedNodes: document.querySelectorAll(
-          'template[for],template[data-rpf]',
-        ),
-      },
-    ]);
-    queueDeclarativePatches(declarativePatches.length);
+    collectDeclarativePatches(
+      document.querySelectorAll('template[for],template[data-rpf]'),
+    );
+    queueDeclarativePatches();
   });
 }
 

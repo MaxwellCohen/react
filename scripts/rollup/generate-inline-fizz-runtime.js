@@ -44,6 +44,9 @@ const config = [
     // scope so the View Transitions upgrade script (also minified to top-level
     // names) cannot overwrite them.
     wrap: true,
+    // It reads these before anything has defined them. A bare read of an
+    // undeclared global throws, and the rewrite below makes every read bare.
+    globals: '$RT,$RPH',
   },
   {
     entry: 'ReactDOMFizzInlinePatchBoundaryStyles.js',
@@ -61,7 +64,7 @@ const prettierConfig = require('../../.prettierrc.js');
 
 async function main() {
   const exportStatements = await Promise.all(
-    config.map(async ({entry, exportName, wrap}) => {
+    config.map(async ({entry, exportName, wrap, globals}) => {
       const fullEntryPath = instructionDir + '/' + entry;
       const compiler = new ClosureCompiler({
         entry_point: fullEntryPath,
@@ -90,7 +93,8 @@ async function main() {
 
       const trimmed = code.trim().replace('\n', '');
       return `export const ${exportName} = ${JSON.stringify(
-        wrap ? '(function(){' + trimmed + '})();' : trimmed
+        (globals ? 'var ' + globals + ';' : '') +
+          (wrap ? '(function(){' + trimmed + '})();' : trimmed)
       )};`;
     })
   );
@@ -107,10 +111,8 @@ async function main() {
   // couldn't figure it out. Good enough for now. This only affects the inline
   // Fizz runtime, and should break immediately if there were a mistake, so I'm
   // not too worried about it.
-  // Keep window.$RPH: it is an optional helper and a bare `$RPH` read throws
-  // when the server has not emitted it yet.
   outputCode = outputCode.replace(
-    /window\.(\$(?!RPH\b)[A-z0-9_]*|matchMedia)/g,
+    /window\.(\$[A-z0-9_]*|matchMedia)/g,
     (_, variableName) => variableName
   );
 

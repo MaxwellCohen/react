@@ -262,7 +262,7 @@ describe('$RP runtime (polyfill path)', () => {
     expect(start.parentNode).toBe(null);
     expect(end.parentNode).toBe(null);
     expect(document.body.innerHTML).toBe(
-      '<!--$?--><!--?start name="B:a"-->fb<!--?end--><!--/$-->',
+      '<!--$?--><!--?start name="B:a"-->fb<!--?end --><!--/$-->',
     );
     patch('<template for="B:a">done</template>');
     expect(visible()).toBe('done');
