@@ -186,6 +186,7 @@ import {
 
 import ReactSharedInternals from './ReactSharedInternalsServer';
 import isArray from 'shared/isArray';
+import {escapePathSegment} from 'shared/ReactFlightReferencePath';
 import getPrototypeOf from 'shared/getPrototypeOf';
 import hasOwnProperty from 'shared/hasOwnProperty';
 import binaryToComparableString from 'shared/binaryToComparableString';
@@ -726,6 +727,10 @@ export type Request = {
   writtenClientReferences: Map<ClientReferenceKey, number>,
   writtenServerReferences: Map<ServerReference<any>, number>,
   writtenObjects: WeakMap<Reference, WrittenObjectEntry>,
+  // The stream items that were written as rows of their own.
+  streamItemRows: null | Set<number>,
+  // The error that the last failed stream item was reported with.
+  reportedItemError: null | {error: mixed, digest: string},
   writtenImportStrings: Map<string, string>,
   // The combined length of the keys in writtenImportStrings.
   writtenImportStringsSize: number,
@@ -908,6 +913,8 @@ function RequestInstance(
   this.writtenClientReferences = new Map();
   this.writtenServerReferences = new Map();
   this.writtenObjects = new WeakMap();
+  this.streamItemRows = null;
+  this.reportedItemError = null;
   this.writtenImportStrings = new Map();
   this.writtenImportStringsSize = 0;
   this.temporaryReferences = temporaryReferences;
@@ -1482,7 +1489,9 @@ function outlineLedgerData(
     !task.implicitSlot
   ) {
     const existingEntry = request.writtenObjects.get(input);
-    if (existingEntry !== undefined) {
+    // A negative id is only reserved for a stream item, so there may be no
+    // row to refer to.
+    if (existingEntry !== undefined && existingEntry.id >= 0) {
       // The data is already serialized, but this capture still needs a unit
       // to associate the reused work's ledger writes with this position.
       const reuseUnit = createUnit(
@@ -2034,7 +2043,6 @@ function serializeReadableStream(
       callOnAllReadyIfReady(request);
     } else {
       try {
-        request.pendingChunks++;
         streamTask.model = entry.value;
         if (isByteStream) {
           // Chunks of byte streams are always Uint8Array instances.
@@ -2043,6 +2051,9 @@ function serializeReadableStream(
         } else {
           tryStreamTask(request, streamTask);
         }
+        // The row is counted once it has been written. If writing it throws,
+        // there is no row and nothing to count.
+        request.pendingChunks++;
         completeWork(request);
         enqueueFlush(request);
         reader.read().then(progress, error);
@@ -2091,7 +2102,11 @@ function serializeReadableStream(
     request.cacheController.signal.addEventListener('abort', abortStream);
     reader.read().then(progress, error);
   }
-  return serializeByValueID(streamTask.id);
+  const reference = serializeByValueID(streamTask.id);
+  // The stream is read once, so any other place that holds it gets the row
+  // it was already written to.
+  writeToDedupeMap(request, stream, streamTask.id, reference);
+  return reference;
 }
 
 function serializeAsyncIterable(
@@ -2174,8 +2189,10 @@ function serializeAsyncIterable(
     } else {
       try {
         streamTask.model = entry.value;
-        request.pendingChunks++;
         tryStreamTask(request, streamTask);
+        // The row is counted once it has been written. If writing it throws,
+        // there is no row and nothing to count.
+        request.pendingChunks++;
         completeWork(request);
         enqueueFlush(request);
         if (__DEV__) {
@@ -2238,7 +2255,11 @@ function serializeAsyncIterable(
       iterator.next().then(progress, error);
     }
   }
-  return serializeByValueID(streamTask.id);
+  const reference = serializeByValueID(streamTask.id);
+  // The iterator is read once, so any other place that holds the iterable
+  // gets the row it was already written to.
+  writeToDedupeMap(request, iterable, streamTask.id, reference);
+  return reference;
 }
 
 export function emitHint<Code: HintCode>(
@@ -3005,7 +3026,7 @@ function deferTask(request: Request, task: Task): ReactJSONValue {
   );
 
   pingTask(request, newTask);
-  return serializeLazyID(newTask.id);
+  return serializeLazyReference(request, task.model, newTask.id);
 }
 
 function outlineTask(request: Request, task: Task): ReactJSONValue {
@@ -3030,7 +3051,7 @@ function outlineTask(request: Request, task: Task): ReactJSONValue {
   }
   // This didn't complete synchronously so it wouldn't have even if we didn't
   // outline it, so this would reduce to a lazy reference even in prod.
-  return serializeLazyID(newTask.id);
+  return serializeLazyReference(request, task.model, newTask.id);
 }
 
 function outlineHaltedTask(
@@ -3903,9 +3924,8 @@ function resolveModelValue(
 // once and checked by `renderModel`, which is where taint is checked: a getter
 // is read once, and what the bytes don't carry (a symbol key, a non-enumerable
 // property, the `input` of a regex match) never reaches SSR. Like parsing, the
-// reader's copy leaves out `undefined` properties and own `__proto__` keys,
-// and is a plain object or array even for an array subclass or an object from
-// another realm. Strings that encode a value are decoded with the client's
+// reader's copy leaves out own `__proto__` keys, and is a plain object or
+// array even for an array subclass or an object from another realm. Strings that encode a value are decoded with the client's
 // decoder, and elements are created by the client's element code.
 //
 // A `$` string can't be decoded where it's returned, because decoding needs
@@ -4115,10 +4135,8 @@ function copyObjectForTee(
       if (teeChild === NEEDS_DECODE) {
         teeChild = teeDispatcher.d(tee, copy, key, resolvedChild as any);
       }
-      // The client deletes keys whose value is undefined.
-      if (teeChild !== undefined) {
-        copy[key] = teeChild;
-      }
+      // Undefined is a value too. The client keeps its property.
+      copy[key] = teeChild;
     }
     if (resolved === null) {
       if (resolvedChild === teeChild) {
@@ -4216,6 +4234,30 @@ function serializeByValueID(id: number): string {
 
 function serializeLazyID(id: number): string {
   return '$L' + id.toString(16);
+}
+
+function serializeLazyReference(
+  request: Request,
+  model: ReactClientValue,
+  id: number,
+): string {
+  const lazyReference = serializeLazyID(id);
+  // createTask registered the element by the new task's id. A later occurrence
+  // of the same element would otherwise make the model holding it wait for the
+  // component to render, even though it is reduced to a lazy here. Point those
+  // occurrences at the lazy reference too.
+  if (
+    typeof model === 'object' &&
+    model !== null &&
+    ((model as any).$$typeof === REACT_ELEMENT_TYPE ||
+      (model as any).$$typeof === REACT_LAZY_TYPE)
+  ) {
+    const entry = request.writtenObjects.get(model);
+    if (entry !== undefined && entry.reference === serializeByValueID(id)) {
+      writeToDedupeMap(request, model, id, lazyReference);
+    }
+  }
+  return lazyReference;
 }
 
 function serializePromiseID(id: number): string {
@@ -4441,6 +4483,9 @@ function outlineModelWithFormatContext(
     null, // have any context on the server but can on the client.
   );
   retryTask(request, newTask);
+  if (newTask.status !== COMPLETED) {
+    serializeLazyReference(request, value, newTask.id);
+  }
   return newTask.id;
 }
 
@@ -4624,19 +4669,31 @@ function serializeIterator(
   request: Request,
   iterator: Iterator<ReactClientValue>,
 ): string {
-  const id = outlineModel(request, Array.from(iterator));
-  return '$i' + id.toString(16);
+  const itemsId = outlineModel(request, Array.from(iterator));
+  // The marker makes a new iterator wherever it is read. Write it to a row of
+  // its own, so that every place that has this iterator gets the same one.
+  request.pendingChunks++;
+  const id = request.nextChunkId++;
+  emitModelChunk(request, id, stringify('$i' + itemsId.toString(16)));
+  const reference = serializeByValueID(id);
+  writeToDedupeMap(request, iterator, id, reference);
+  return reference;
 }
 
 function serializeTypedArray(
   request: Request,
   tag: string,
   typedArray: $ArrayBufferView,
+  source: Reference,
 ): string {
   request.pendingChunks++;
   const bufferId = request.nextChunkId++;
   emitTypedArrayChunk(request, bufferId, tag, typedArray, false);
-  return serializeByValueID(bufferId);
+  const reference = serializeByValueID(bufferId);
+  // Every other place that has this value refers to this row. Writing a large
+  // typed array takes its buffer, so its bytes can't be written a second time.
+  writeToDedupeMap(request, source, bufferId, reference);
+  return reference;
 }
 
 function serializeDebugTypedArray(
@@ -5375,6 +5432,59 @@ function tryStubHostElement(
   return '$J' + id.toString(16) + ':' + type + (key === null ? '' : ':' + key);
 }
 
+// A stream item is written inside its stream's row, so it has no id that a
+// reference could name. We reserve an id for each item, and only write the
+// item as a row of its own if something ends up referring to it.
+type StreamItem = {
+  entryId: number,
+  isReferenced: boolean,
+  // An iterator inside an item can settle synchronously and write its own item.
+  parent: null | StreamItem,
+};
+
+let streamItem: null | StreamItem = null;
+// The task of the stream whose item is being written.
+let streamItemTask: null | Task = null;
+
+function tryReferToStreamItemEntry(
+  request: Request,
+  task: Task,
+  entry: WrittenObjectEntry,
+  value: Reference,
+): boolean {
+  let item = streamItem;
+  while (item !== null) {
+    if (entry.id === item.entryId) {
+      if ((value as any) !== modelRoot) {
+        item.isReferenced = true;
+      }
+      return true;
+    }
+    item = item.parent;
+  }
+  const rows = request.streamItemRows;
+  if (rows !== null && rows.has(entry.id)) {
+    return true;
+  }
+  if (task === streamItemTask) {
+    // This was written inline in an earlier item, and that copy can't be
+    // referred to. Outline it now, so that later items can refer to this row.
+    // This only dedupes from the third time on. Deduping from the second time
+    // would mean giving every item a row, which the client would have to keep.
+    outlineModel(request, value as any);
+    // outlineModel registered the value again. Use that entry, because for an
+    // element whose component hasn't finished, the reference is lazy.
+    const outlinedEntry = request.writtenObjects.get(value);
+    if (outlinedEntry !== undefined) {
+      entry.id = outlinedEntry.id;
+      entry.reference = outlinedEntry.reference;
+    }
+    return true;
+  }
+  // Outside of a stream item, we write this again and remember it by path.
+  return false;
+}
+
 function renderModel(
   request: Request,
   task: Task,
@@ -5452,7 +5562,7 @@ function renderModel(
         task.implicitSlot = prevImplicitSlot;
 
         if (wasReactNode) {
-          return serializeLazyID(newTask.id);
+          return serializeLazyReference(request, task.model, newTask.id);
         }
         return serializeByValueID(newTask.id);
       }
@@ -5539,26 +5649,27 @@ function renderModelDestructive(
           // by another Server Component.
         } else {
           const existingEntry = writtenObjects.get(value);
-          if (existingEntry !== undefined) {
+          if (
+            existingEntry !== undefined &&
+            (existingEntry.id >= 0 ||
+              tryReferToStreamItemEntry(request, task, existingEntry, value))
+          ) {
             if (modelRoot === value) {
               // This is the ID we're currently emitting so we need to write it
               // once but if we discover it again, we refer to it by id.
               modelRoot = null;
             } else {
               // We've already emitted this as an outlined object, so we can refer to that by its
-              // existing ID. TODO: We should use a lazy reference since, unlike plain objects,
-              // elements might suspend so it might not have emitted yet even if we have the ID for
-              // it. However, this creates an extra wrapper when it's not needed. We should really
-              // detect whether this already was emitted and synchronously available. In that
-              // case we can refer to it synchronously and only make it lazy otherwise.
-              // We currently don't have a data structure that lets us see that though.
-              if (enableFlightLedgers) {
+              // existing ID. An element that suspended is remembered by a lazy reference, so
+              // referring to it does not wait for it. See serializeLazyReference.
+              // An entry that is only reserved for a stream item has no unit
+              // of its own. The item is written by its stream's task.
+              if (enableFlightLedgers && existingEntry.id >= 0) {
                 recordUnitReference(resolveRunningUnit(), existingEntry.id);
               }
               return existingEntry.reference;
             }
-          } else if (parentPropertyName.indexOf(':') === -1) {
-            // TODO: If the property name contains a colon, we don't dedupe. Escape instead.
+          } else {
             const parentEntry = writtenObjects.get(parent);
             if (parentEntry !== undefined) {
               // If the parent has a reference, we can refer to this object indirectly
@@ -5567,7 +5678,9 @@ function renderModelDestructive(
                 request,
                 value,
                 parentEntry.id,
-                parentEntry.reference + ':' + parentPropertyName,
+                parentEntry.reference +
+                  ':' +
+                  escapePathSegment(parentPropertyName),
               );
             }
           }
@@ -5802,9 +5915,17 @@ function renderModelDestructive(
       return promiseReference;
     }
 
-    if (existingEntry !== undefined) {
+    if (
+      existingEntry !== undefined &&
+      (existingEntry.id >= 0 ||
+        tryReferToStreamItemEntry(request, task, existingEntry, value))
+    ) {
       if (modelRoot === value) {
-        if (existingEntry.reference !== serializeByValueID(task.id)) {
+        if (
+          // A negative id means this is the stream item that is being written.
+          existingEntry.id >= 0 &&
+          existingEntry.reference !== serializeByValueID(task.id)
+        ) {
           // Turns out that we already have this root at a different reference.
           // Use that after all.
           if (enableFlightLedgers) {
@@ -5818,18 +5939,19 @@ function renderModelDestructive(
       } else {
         // We've already emitted this as an outlined object, so we can
         // just refer to that by its existing ID.
-        if (enableFlightLedgers) {
+        // An entry that is only reserved for a stream item has no unit of
+        // its own. The item is written by its stream's task.
+        if (enableFlightLedgers && existingEntry.id >= 0) {
           recordUnitReference(resolveRunningUnit(), existingEntry.id);
         }
         return existingEntry.reference;
       }
-    } else if (parentPropertyName.indexOf(':') === -1) {
-      // TODO: If the property name contains a colon, we don't dedupe. Escape instead.
+    } else {
       const parentEntry = writtenObjects.get(parent);
       if (parentEntry !== undefined) {
         // If the parent has a reference, we can refer to this object indirectly
         // through the property name inside that parent.
-        let propertyName = parentPropertyName;
+        let propertyName = escapePathSegment(parentPropertyName);
         if (isArray(parent) && parent[0] === REACT_ELEMENT_TYPE) {
           // For elements, we've converted it to an array but we'll have converted
           // it back to an element before we read the references so the property
@@ -5876,55 +5998,55 @@ function renderModelDestructive(
       return serializeErrorValue(request, value);
     }
     if (value instanceof ArrayBuffer) {
-      return serializeTypedArray(request, 'A', new Uint8Array(value));
+      return serializeTypedArray(request, 'A', new Uint8Array(value), value);
     }
     if (value instanceof Int8Array) {
       // char
-      return serializeTypedArray(request, 'O', value);
+      return serializeTypedArray(request, 'O', value, value);
     }
     if (value instanceof Uint8Array) {
       // unsigned char
-      return serializeTypedArray(request, 'o', value);
+      return serializeTypedArray(request, 'o', value, value);
     }
     if (value instanceof Uint8ClampedArray) {
       // unsigned clamped char
-      return serializeTypedArray(request, 'U', value);
+      return serializeTypedArray(request, 'U', value, value);
     }
     if (value instanceof Int16Array) {
       // sort
-      return serializeTypedArray(request, 'S', value);
+      return serializeTypedArray(request, 'S', value, value);
     }
     if (value instanceof Uint16Array) {
       // unsigned short
-      return serializeTypedArray(request, 's', value);
+      return serializeTypedArray(request, 's', value, value);
     }
     if (value instanceof Int32Array) {
       // long
-      return serializeTypedArray(request, 'L', value);
+      return serializeTypedArray(request, 'L', value, value);
     }
     if (value instanceof Uint32Array) {
       // unsigned long
-      return serializeTypedArray(request, 'l', value);
+      return serializeTypedArray(request, 'l', value, value);
     }
     if (value instanceof Float32Array) {
       // float
-      return serializeTypedArray(request, 'G', value);
+      return serializeTypedArray(request, 'G', value, value);
     }
     if (value instanceof Float64Array) {
       // double
-      return serializeTypedArray(request, 'g', value);
+      return serializeTypedArray(request, 'g', value, value);
     }
     if (value instanceof BigInt64Array) {
       // number
-      return serializeTypedArray(request, 'M', value);
+      return serializeTypedArray(request, 'M', value, value);
     }
     if (value instanceof BigUint64Array) {
       // unsigned number
       // We use "m" instead of "n" since JSON can start with "null"
-      return serializeTypedArray(request, 'm', value);
+      return serializeTypedArray(request, 'm', value, value);
     }
     if (value instanceof DataView) {
-      return serializeTypedArray(request, 'V', value);
+      return serializeTypedArray(request, 'V', value, value);
     }
     // TODO: Blob is not available in old Node. Remove the typeof check later.
     if (typeof Blob === 'function' && value instanceof Blob) {
@@ -6264,8 +6386,10 @@ function serializeErrorValue(request: Request, error: Error): string {
     const errorInfo: ReactErrorInfoDev = {name, message, stack, env};
     if ('cause' in error) {
       const cause: ReactClientValue = error.cause as any;
-      const causeId = outlineModel(request, cause);
-      errorInfo.cause = serializeByValueID(causeId);
+      // The cause is written inside an array, so that it is written like any
+      // other value. If it was written before, the array refers to it.
+      const causeId = outlineModel(request, [cause]);
+      errorInfo.cause = serializeByValueID(causeId) + ':0';
     }
     if (
       typeof AggregateError !== 'undefined' &&
@@ -6314,8 +6438,9 @@ function serializeDebugErrorValue(
     if ('cause' in error) {
       counter.objectLimit--;
       const cause: ReactClientValue = error.cause as any;
-      const causeId = outlineDebugModel(request, counter, cause);
-      errorInfo.cause = serializeByValueID(causeId);
+      // See serializeErrorValue.
+      const causeId = outlineDebugModel(request, counter, [cause]);
+      errorInfo.cause = serializeByValueID(causeId) + ':0';
     }
     if (
       typeof AggregateError !== 'undefined' &&
@@ -7549,8 +7674,7 @@ function renderDebugModel(
         // We've already emitted this as a debug object. We favor that version if available.
         return existingDebugReference;
       }
-    } else if (parentPropertyName.indexOf(':') === -1) {
-      // TODO: If the property name contains a colon, we don't dedupe. Escape instead.
+    } else {
       const parentReference = writtenDebugObjects.get(parent);
       if (parentReference !== undefined) {
         // If the parent has a reference, we can refer to this object indirectly
@@ -7561,7 +7685,7 @@ function renderDebugModel(
           return serializeDeferredObject(request, value);
         }
 
-        let propertyName = parentPropertyName;
+        let propertyName = escapePathSegment(parentPropertyName);
         if (isArray(parent) && parent[0] === REACT_ELEMENT_TYPE) {
           // For elements, we've converted it to an array but we'll have converted
           // it back to an element before we read the references so the property
@@ -7599,9 +7723,13 @@ function renderDebugModel(
 
     const writtenObjects = request.writtenObjects;
     const existingEntry = writtenObjects.get(value);
-    if (existingEntry !== undefined) {
+    if (existingEntry !== undefined && existingEntry.id >= 0) {
       // We've already emitted this as a real object, so we can refer to that by its existing reference.
       // This might be slightly different serialization than what renderDebugModel would've produced.
+      // Remember the reference we actually emit. Referring through the debug
+      // parent instead would make later uses wait for that parent's other
+      // dependencies, even when this value is already available.
+      writtenDebugObjects.set(value, existingEntry.reference);
       return existingEntry.reference;
     }
 
@@ -7823,7 +7951,12 @@ function renderDebugModel(
 
     const iteratorFn = getIteratorFn(value);
     if (iteratorFn) {
-      return Array.from(value as any);
+      const iterator = iteratorFn.call(value);
+      if (iterator !== value) {
+        return Array.from(iterator as any);
+      }
+      // An iterator can only be read once, and the model that holds it will
+      // read it. Describe it by its shape below instead of consuming it.
     }
 
     const proto = getPrototypeOf(value);
@@ -8563,7 +8696,12 @@ function erroredTask(request: Request, task: Task, error: mixed): void {
     }
   }
   task.status = ERRORED;
-  const digest = logRecoverableError(request, error, task);
+  const reported = request.reportedItemError;
+  request.reportedItemError = null;
+  const digest =
+    reported !== null && reported.error === error
+      ? reported.digest
+      : logRecoverableError(request, error, task);
   emitErrorChunk(
     request,
     task.id,
@@ -8756,10 +8894,100 @@ function tryStreamTaskWithRequest(request: Request, task: Task): void {
   const parentSerializedSize = serializedSize;
   const prevHostPosition = hostPosition;
   hostPosition = task.hostPosition;
+  const item = task.model;
+  if (
+    typeof item !== 'object' ||
+    item === null ||
+    !(
+      isArray(item) ||
+      getPrototypeOf(item) === ObjectPrototype ||
+      item instanceof Map ||
+      item instanceof Set
+    )
+  ) {
+    // Everything else is written the way any row is.
+    try {
+      emitChunk(request, task, item, false);
+    } finally {
+      hostPosition = prevHostPosition;
+      serializedSize = parentSerializedSize;
+      if (__DEV__) {
+        canEmitDebugInfo = prevCanEmitDebugInfo;
+      }
+    }
+    return;
+  }
+  const streamId = task.id;
+  const itemId = request.nextChunkId++;
+  const parentItem = streamItem;
+  const parentItemTask = streamItemTask;
+  const previousModelRoot = modelRoot;
+  let reserved: null | StreamItem = null;
+  streamItemTask = task;
+  // A stream's entries share the stream's row, so a tee parses them, even
+  // when the item is written inside a row that is built by value.
+  const prevRowTee = rowTee;
+  rowTee = null;
   try {
-    emitChunk(request, task, task.model, false);
+    if (request.writtenObjects.get(item) === undefined) {
+      reserved = streamItem = {
+        entryId: -itemId,
+        isReferenced: false,
+        parent: parentItem,
+      };
+      // The id is negative to mark that it is only reserved.
+      writeToDedupeMap(request, item, -itemId, serializeByValueID(itemId));
+      // Make the item the model that is being written, so that it is written
+      // here and not as a reference to itself.
+      modelRoot = item;
+    } else {
+      // The item was written before. It is written as a reference.
+      modelRoot = null;
+    }
+    // The rest is inlined from emitChunk, so that we can choose the row id
+    // once we know whether something referred to the item.
+    const resolvedModel = resolveModel(request, task, {'': item}, '', item);
+    // $FlowFixMe[incompatible-type] stringify can return null for undefined but we never do
+    const json: string = stringify(resolvedModel);
+    if (reserved !== null && reserved.isReferenced) {
+      request.pendingChunks++;
+      emitModelChunk(request, itemId, json);
+      emitModelChunk(request, streamId, stringify(serializeByValueID(itemId)));
+    } else {
+      emitModelChunk(request, streamId, json);
+    }
+  } catch (x) {
+    if (reserved !== null && reserved.isReferenced) {
+      // Something already refers to the reserved id. Write an error row for
+      // it, so that those references are rejected and don't wait forever.
+      request.pendingChunks++;
+      const digest = logRecoverableError(request, x, task);
+      emitErrorChunk(
+        request,
+        itemId,
+        digest,
+        x,
+        false,
+        __DEV__ ? task.debugOwner : null,
+      );
+      if (task.status === PENDING) {
+        // The stream fails with this error next. Don't report it twice.
+        request.reportedItemError = {error: x, digest};
+      }
+    }
+    throw x;
   } finally {
     hostPosition = prevHostPosition;
+    if (reserved !== null && reserved.isReferenced) {
+      if (request.streamItemRows === null) {
+        request.streamItemRows = new Set();
+      }
+      request.streamItemRows.add(-itemId);
+    }
+    rowTee = prevRowTee;
+    streamItem = parentItem;
+    streamItemTask = parentItemTask;
+    modelRoot = previousModelRoot;
     serializedSize = parentSerializedSize;
     if (__DEV__) {
       canEmitDebugInfo = prevCanEmitDebugInfo;
