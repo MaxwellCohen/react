@@ -290,12 +290,7 @@ function throwException(
       // Mark the nearest Suspense boundary to switch to rendering a fallback.
       const suspenseBoundary = getSuspenseHandler();
       if (enableSuspendedMemoReuse) {
-        saveSuspendedRenders(
-          root,
-          suspenseBoundary,
-          sourceFiber,
-          rootRenderLanes,
-        );
+        saveSuspendedRenders(root, sourceFiber, rootRenderLanes);
       }
       if (suspenseBoundary !== null) {
         switch (suspenseBoundary.tag) {

@@ -212,6 +212,7 @@ import {
 } from './ReactFiberNewContext';
 import {
   renderWithHooks,
+  inheritSuspendedRenders,
   checkDidRenderIdHook,
   bailoutHooks,
   replaySuspendedComponentWithHooks,
@@ -2360,7 +2361,6 @@ function updateSuspenseComponent(
     if (showFallback) {
       pushFallbackTreeSuspenseHandler(workInProgress);
 
-      const suspendedPrimaryChildFragment = workInProgress.child;
       mountSuspenseFallbackChildren(
         workInProgress,
         nextPrimaryChildren,
@@ -2397,14 +2397,8 @@ function updateSuspenseComponent(
       }
 
       const next = bailoutOffscreenComponent(null, primaryChildFragment);
-      if (
-        enableSuspendedMemoReuse &&
-        suspendedPrimaryChildFragment !== null &&
-        suspendedPrimaryChildFragment.stateNode !== null
-      ) {
-        // Keep what suspended in the primary tree that this one replaces.
-        primaryChildFragment.stateNode._suspendedRenders =
-          suspendedPrimaryChildFragment.stateNode._suspendedRenders;
+      if (enableSuspendedMemoReuse) {
+        inheritSuspendedRenders(primaryChildFragment.stateNode);
       }
       return next;
     } else if (enableCPUSuspense && nextProps.defer === true) {
@@ -2527,6 +2521,9 @@ function updateSuspenseComponent(
         renderLanes,
       );
       workInProgress.memoizedState = SUSPENDED_MARKER;
+      if (enableSuspendedMemoReuse && prevState === null) {
+        inheritSuspendedRenders(primaryChildFragment.stateNode);
+      }
       return bailoutOffscreenComponent(current.child, primaryChildFragment);
     } else {
       if (

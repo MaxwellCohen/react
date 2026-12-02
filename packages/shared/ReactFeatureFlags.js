@@ -142,7 +142,7 @@ export const enableNoCloningMemoCache: boolean = false;
 
 // Reuse useMemo values and React Compiler memo caches across render attempts
 // that suspended before committing, on mount and on update.
-export const enableSuspendedMemoReuse: boolean = true;
+export const enableSuspendedMemoReuse: boolean = __EXPERIMENTAL__;
 
 // Test in www before enabling in open source.
 // Enables DOM-server to stream its instruction set as data-attributes

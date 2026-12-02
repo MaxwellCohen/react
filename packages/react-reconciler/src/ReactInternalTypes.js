@@ -83,6 +83,8 @@ export type Dependencies = {
 // The hooks of a function component render that suspended.
 export type SuspendedRender = {
   fiber: Fiber,
+  lanes: Lanes,
+  props: any,
   memoizedState: any,
   memoCache: MemoCache | null,
 };
@@ -253,9 +255,8 @@ type BaseFiberRootProperties = {
   hiddenUpdates: LaneMap<Array<ConcurrentUpdate> | null>,
 
   pendingLanes: Lanes,
-  // Renders that suspended in a Transition that did not commit.
+  // Renders that suspended, saved until the lanes that rendered them commit.
   _suspendedRenders?: Array<SuspendedRender> | null,
-  _suspendedRendersLanes?: Lanes,
   suspendedLanes: Lanes,
   pingedLanes: Lanes,
   warmLanes: Lanes,

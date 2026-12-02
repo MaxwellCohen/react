@@ -3715,13 +3715,12 @@ function commitRoot(
     updatedLanes,
     suspendedRetryLanes,
   );
-  if (
-    enableSuspendedMemoReuse &&
-    ((root._suspendedRendersLanes as any) & ~remainingLanes) !== NoLanes
-  ) {
-    // A Transition that saved its suspended renders on the root has committed.
-    root._suspendedRenders = null;
-    root._suspendedRendersLanes = NoLanes;
+  if (enableSuspendedMemoReuse && root._suspendedRenders != null) {
+    // Keep the suspended renders whose lanes are all still pending.
+    const stillPending = root._suspendedRenders.filter(suspended =>
+      isSubsetOfLanes(remainingLanes, suspended.lanes),
+    );
+    root._suspendedRenders = stillPending.length > 0 ? stillPending : null;
   }
 
   // Reset this before firing side effects so we can detect recursive updates.
