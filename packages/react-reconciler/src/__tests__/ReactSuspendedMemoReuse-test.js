@@ -1650,6 +1650,124 @@ describe('ReactSuspendedMemoReuse', () => {
     });
   });
 
+  describe('setState during render that changes the deps of a memo', () => {
+    let setId;
+
+    // The "reset state when a prop changes" pattern: the deps of the memo
+    // change in the second pass of the render.
+    function Profile({id, initialSeen}) {
+      const [seen, setSeen] = useState(initialSeen);
+      const [gen, setGen] = useState(0);
+      if (seen !== id) {
+        setSeen(id);
+        setGen(g => g + 1);
+      }
+      const promise = useMemo(() => getAsyncText(`${id}.${gen}`), [id, gen]);
+      return <Text text={use(promise)} />;
+    }
+
+    function Parent({initialSeen}) {
+      const [id, _setId] = useState(1);
+      setId = _setId;
+      return <Profile id={id} initialSeen={initialSeen} />;
+    }
+
+    // @gate enableSuspendedMemoReuse
+    it('settles on update, and requests each set of deps once', async () => {
+      const root = ReactNoop.createRoot();
+      await act(() => root.render(boundary(<Parent initialSeen={1} />)));
+      assertLog(['Async text requested [1.0]', 'Loading...']);
+      await act(() => resolveTextRequests('1.0'));
+      assertLog(['1.0']);
+
+      await act(() => setId(2));
+      assertLog(['Async text requested [2.0]', 'Loading...']);
+      // The first pass has the deps of the committed state. When its value
+      // arrives, the second pass has the deps after the state update.
+      await act(() => resolveTextRequests('2.0'));
+      assertLog(['Async text requested [2.1]']);
+      await act(() => resolveTextRequests('2.1'));
+      assertLog(['2.1']);
+      expect(root).toMatchRenderedOutput('2.1');
+    });
+
+    // @gate enableSuspendedMemoReuse
+    it('settles when the id changes quickly three times', async () => {
+      const root = ReactNoop.createRoot();
+      await act(() => root.render(boundary(<Parent initialSeen={1} />)));
+      assertLog(['Async text requested [1.0]', 'Loading...']);
+      await act(() => resolveTextRequests('1.0'));
+      assertLog(['1.0']);
+
+      await act(() => setId(2));
+      assertLog(['Async text requested [2.0]', 'Loading...']);
+      await act(() => setId(3));
+      assertLog(['Async text requested [3.0]']);
+      await act(() => setId(4));
+      assertLog(['Async text requested [4.0]']);
+
+      await act(() => resolveTextRequests('4.0'));
+      assertLog(['Async text requested [4.1]']);
+      await act(() => resolveTextRequests('4.1'));
+      assertLog(['4.1']);
+      expect(root).toMatchRenderedOutput('4.1');
+    });
+
+    // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
+    it('settles with compiler memo cache', async () => {
+      function CProfile(t0) {
+        const $ = c(3);
+        const {id} = t0;
+        const [seen, setSeen] = useState(1);
+        const [gen, setGen] = useState(0);
+        if (seen !== id) {
+          setSeen(id);
+          setGen(g => g + 1);
+        }
+        let t1;
+        if ($[0] !== id || $[1] !== gen) {
+          t1 = getAsyncText(`${id}.${gen}`);
+          $[0] = id;
+          $[1] = gen;
+          $[2] = t1;
+        } else {
+          t1 = $[2];
+        }
+        return <Text text={use(t1)} />;
+      }
+      function CParent() {
+        const [id, _setId] = useState(1);
+        setId = _setId;
+        return <CProfile id={id} />;
+      }
+      const root = ReactNoop.createRoot();
+      await act(() => root.render(boundary(<CParent />)));
+      assertLog(['Async text requested [1.0]', 'Loading...']);
+      await act(() => resolveTextRequests('1.0'));
+      assertLog(['1.0']);
+
+      await act(() => setId(2));
+      assertLog(['Async text requested [2.0]', 'Loading...']);
+      await act(() => resolveTextRequests('2.0'));
+      assertLog(['Async text requested [2.1]']);
+      await act(() => resolveTextRequests('2.1'));
+      assertLog(['2.1']);
+      expect(root).toMatchRenderedOutput('2.1');
+    });
+
+    // @gate enableSuspendedMemoReuse
+    it('settles on mount, where the first render updates the state', async () => {
+      const root = ReactNoop.createRoot();
+      await act(() => root.render(boundary(<Parent initialSeen={null} />)));
+      assertLog(['Async text requested [1.0]', 'Loading...']);
+      await act(() => resolveTextRequests('1.0'));
+      assertLog(['Async text requested [1.1]']);
+      await act(() => resolveTextRequests('1.1'));
+      assertLog(['1.1']);
+      expect(root).toMatchRenderedOutput('1.1');
+    });
+  });
+
   // @gate enableSuspendedMemoReuse
   it('a hidden Activity requests once while it prerenders', async () => {
     const root = ReactNoop.createRoot();

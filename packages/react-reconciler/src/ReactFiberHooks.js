@@ -304,6 +304,19 @@ let localIdCounter: number = 0;
 // thrown away. reusableHook is the one for the hook being created now.
 let nextReusableHook: Hook | null = null;
 let reusableHook: Hook | null = null;
+// Where the walk over those hooks starts, for each pass of a render phase
+// update.
+let reusableHooksStart: Hook | null = null;
+// Whether the hook that updateWorkInProgressHook returned was created by an
+// earlier pass of this render.
+let hookFromEarlierPass: boolean = false;
+// The useMemo and useCallback values that a render phase update replaced in a
+// hook, newest first. A retry starts with the state of the committed render, so
+// its first pass has the deps of the first pass again.
+// Which pass of a render phase update the component is in. The first call of
+// the component is pass 0.
+let memoCachePass: number = 0;
+const earlierMemos: WeakMap<Hook, Array<[any, any]>> = new WeakMap();
 // Counts number of `use`-d thenables
 let thenableIndexCounter: number = 0;
 let thenableState: ThenableState | null = null;
@@ -533,6 +546,7 @@ export function renderWithHooks<Props, SecondArg>(
 ): any {
   renderLanes = nextRenderLanes;
   currentlyRenderingFiber = workInProgress;
+  memoCachePass = 0;
 
   if (__DEV__) {
     hookTypesDev =
@@ -596,7 +610,7 @@ export function renderWithHooks<Props, SecondArg>(
       }
     }
     if (suspended !== null) {
-      nextReusableHook = suspended.memoizedState;
+      nextReusableHook = reusableHooksStart = suspended.memoizedState;
       const savedMemoCache = suspended.memoCache;
       if (
         savedMemoCache !== null &&
@@ -635,11 +649,24 @@ export function renderWithHooks<Props, SecondArg>(
         // such as its effects, belongs to a fiber that was thrown away.
         // Copy the arrays like a render that clones the committed cache does,
         // so what is saved never becomes the cache of a committed fiber.
+        // A render with render phase updates keeps the cache after each pass,
+        // and its retry starts each pass from the cache the same pass ended
+        // with. Otherwise the first pass would compute what the last pass of
+        // the earlier render had replaced.
+        const resume =
+          enableNoCloningMemoCache || savedMemoCache.passes == null
+            ? null
+            : savedMemoCache.passes.concat([savedMemoCache.data]);
         const memoCache: MemoCache = {
           data: enableNoCloningMemoCache
             ? savedMemoCache.data
-            : savedMemoCache.data.map(array => array.slice()),
+            : copyMemoCacheData(
+                resume !== null && resume[0] !== undefined
+                  ? resume[0]
+                  : savedMemoCache.data,
+              ),
           index: 0,
+          resume,
         };
         const updateQueue = createFunctionComponentUpdateQueue();
         updateQueue.memoCache = memoCache;
@@ -816,7 +843,7 @@ function finishRenderingHooks<Props, SecondArg>(
   thenableIndexCounter = 0;
   thenableState = null;
   if (enableSuspendedMemoReuse) {
-    nextReusableHook = reusableHook = null;
+    nextReusableHook = reusableHook = reusableHooksStart = null;
   }
 
   if (didRenderTooFewHooks) {
@@ -903,6 +930,30 @@ export function replaySuspendedComponentWithHooks<Props, SecondArg>(
   return children;
 }
 
+function copyMemoCacheData(data: Array<Array<any>>): Array<Array<any>> {
+  return data.map(array => array.slice());
+}
+
+// Keeps the cache as the pass that just ended left it, and starts this pass
+// from what the same pass of the render that is being retried ended with.
+function startMemoCachePass(workInProgress: Fiber): void {
+  memoCachePass++;
+  if (enableNoCloningMemoCache) {
+    return;
+  }
+  const updateQueue: FunctionComponentUpdateQueue | null =
+    workInProgress.updateQueue as any;
+  const memoCache = updateQueue !== null ? updateQueue.memoCache : null;
+  if (memoCache != null) {
+    const passes = memoCache.passes || (memoCache.passes = []);
+    passes[memoCachePass - 1] = copyMemoCacheData(memoCache.data);
+    const resume = memoCache.resume;
+    if (resume != null && resume[memoCachePass] !== undefined) {
+      memoCache.data = copyMemoCacheData(resume[memoCachePass]);
+    }
+  }
+}
+
 function renderWithHooksAgain<Props, SecondArg>(
   workInProgress: Fiber,
   Component: (p: Props, arg: SecondArg) => any,
@@ -950,6 +1001,11 @@ function renderWithHooksAgain<Props, SecondArg>(
     // Start over from the beginning of the list
     currentHook = null;
     workInProgressHook = null;
+    if (enableSuspendedMemoReuse) {
+      nextReusableHook = reusableHooksStart;
+      reusableHook = null;
+      startMemoCachePass(workInProgress);
+    }
 
     if (workInProgress.updateQueue != null) {
       resetFunctionComponentUpdateQueue(workInProgress.updateQueue as any);
@@ -1485,7 +1541,7 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   thenableIndexCounter = 0;
   thenableState = null;
   if (enableSuspendedMemoReuse) {
-    nextReusableHook = reusableHook = null;
+    nextReusableHook = reusableHook = reusableHooksStart = null;
   }
 }
 
@@ -1522,7 +1578,6 @@ function advanceReusableHook(): void {
 
 function updateWorkInProgressHook(): Hook {
   if (enableSuspendedMemoReuse) {
-    // Stays null when this render pass already created the hook.
     reusableHook = null;
   }
   // This function is used both for updates and for re-renders triggered by a
@@ -1550,6 +1605,11 @@ function updateWorkInProgressHook(): Hook {
 
   if (nextWorkInProgressHook !== null) {
     // There's already a work-in-progress. Reuse it.
+    if (enableSuspendedMemoReuse) {
+      // A pass of a render phase update walks the saved hooks in step too.
+      advanceReusableHook();
+      hookFromEarlierPass = true;
+    }
     workInProgressHook = nextWorkInProgressHook;
     nextWorkInProgressHook = workInProgressHook.next;
 
@@ -1585,6 +1645,7 @@ function updateWorkInProgressHook(): Hook {
     };
     if (enableSuspendedMemoReuse) {
       advanceReusableHook();
+      hookFromEarlierPass = false;
     }
 
     if (workInProgressHook === null) {
@@ -3488,13 +3549,37 @@ const updateDebugValue = mountDebugValue;
 // The [value, deps] that the suspended render saved for the useMemo or
 // useCallback being rendered now, if its deps are the same.
 function getReusableMemo(nextDeps: Array<mixed> | null): [any, any] | null {
-  if (enableSuspendedMemoReuse && reusableHook !== null && nextDeps !== null) {
-    const saved = reusableHook.memoizedState;
+  const hook = reusableHook;
+  if (enableSuspendedMemoReuse && hook !== null && nextDeps !== null) {
+    const saved = hook.memoizedState;
     if (isArray(saved) && areHookInputsEqual(nextDeps, saved[1])) {
       return saved;
     }
+    // A render phase update may have replaced a value that this pass needs.
+    const earlier = earlierMemos.get(hook);
+    if (earlier !== undefined) {
+      for (let i = 0; i < earlier.length; i++) {
+        if (areHookInputsEqual(nextDeps, earlier[i][1])) {
+          return earlier[i];
+        }
+      }
+    }
   }
   return null;
+}
+
+// Keeps what a render phase update is about to replace, for the retry of a
+// render that suspends. The hooks of that retry start from the committed state
+// again, and its first pass would otherwise compute the value again.
+function keepReplacedMemo(hook: Hook, replaced: any): void {
+  if (enableSuspendedMemoReuse && hookFromEarlierPass && isArray(replaced)) {
+    const earlier = earlierMemos.get(hook);
+    if (earlier === undefined) {
+      earlierMemos.set(hook, [replaced as any]);
+    } else {
+      earlier.unshift(replaced as any);
+    }
+  }
 }
 
 function mountCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
@@ -3518,6 +3603,7 @@ function updateCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
       return prevState[0];
     }
   }
+  keepReplacedMemo(hook, prevState);
   const saved = getReusableMemo(nextDeps);
   if (saved !== null) {
     return (hook.memoizedState = saved)[0];
@@ -3563,6 +3649,7 @@ function updateMemo<T>(
       return prevState[0];
     }
   }
+  keepReplacedMemo(hook, prevState);
   const saved = getReusableMemo(nextDeps);
   if (saved !== null) {
     return (hook.memoizedState = saved)[0];

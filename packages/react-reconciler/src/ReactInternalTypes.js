@@ -98,6 +98,10 @@ export type SuspendedRender = {
 export type MemoCache = {
   data: Array<Array<any>>,
   index: number,
+  // The data after each pass of a render with render phase updates, and what
+  // the render that this one retries had after each pass.
+  passes?: Array<Array<Array<any>>>,
+  resume?: Array<Array<Array<any>>> | null,
 };
 
 // A Fiber is work on a Component that needs to be done or was done. There can
