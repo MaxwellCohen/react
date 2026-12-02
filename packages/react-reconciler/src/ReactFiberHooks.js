@@ -21,6 +21,7 @@ import type {
   Dispatcher,
   HookType,
   MemoCache,
+  SuspendedRender,
 } from './ReactInternalTypes';
 import type {Lanes, Lane} from './ReactFiberLane';
 import type {HookFlags} from './ReactHookEffectTags';
@@ -40,6 +41,7 @@ import {
   enableTransitionTracing,
   enableLegacyCache,
   enableNoCloningMemoCache,
+  enableSuspendedMemoReuse,
   enableViewTransition,
   enableGestureTransition,
 } from 'shared/ReactFeatureFlags';
@@ -54,6 +56,7 @@ import {
   NoLane,
   SyncLane,
   OffscreenLane,
+  RetryLanes,
   DeferredLane,
   NoLanes,
   isSubsetOfLanes,
@@ -74,7 +77,21 @@ import {
   higherEventPriority,
 } from './ReactEventPriorities';
 import {readContext, checkIfContextChanged} from './ReactFiberNewContext';
-import {HostRoot, CacheComponent, HostComponent} from './ReactWorkTags';
+import {
+  HostRoot,
+  CacheComponent,
+  HostComponent,
+  FunctionComponent,
+  ForwardRef,
+  SimpleMemoComponent,
+  SuspenseComponent,
+  OffscreenComponent,
+} from './ReactWorkTags';
+import type {OffscreenInstance} from './ReactFiberOffscreenComponent';
+import {
+  getSuspenseHandler,
+  getShellBoundary,
+} from './ReactFiberSuspenseContext';
 import {
   LayoutStatic as LayoutStaticEffect,
   Passive as PassiveEffect,
@@ -96,6 +113,7 @@ import {
 import {
   getWorkInProgressRoot,
   getWorkInProgressRootRenderLanes,
+  getEntangledRenderLanes,
   scheduleUpdateOnFiber,
   requestUpdateLane,
   requestDeferredLane,
@@ -277,6 +295,10 @@ let didScheduleRenderPhaseUpdateDuringThisPass: boolean = false;
 let shouldDoubleInvokeUserFnsInHooksDEV: boolean = false;
 // Counts the number of useId hooks in this component.
 let localIdCounter: number = 0;
+// The hooks of an earlier render of this component that suspended and was
+// thrown away. reusableHook is the one for the hook being created now.
+let nextReusableHook: Hook | null = null;
+let reusableHook: Hook | null = null;
 // Counts number of `use`-d thenables
 let thenableIndexCounter: number = 0;
 let thenableState: ThenableState | null = null;
@@ -523,6 +545,52 @@ export function renderWithHooks<Props, SecondArg>(
   workInProgress.memoizedState = null;
   workInProgress.updateQueue = null;
   workInProgress.lanes = NoLanes;
+  if (enableSuspendedMemoReuse) {
+    const root: FiberRoot = getWorkInProgressRoot() as any;
+    const holder = getSuspendedRendersHolder(root);
+    const lanes = getWorkInProgressRootRenderLanes();
+    const suspended =
+      holder._suspendedRenders != null
+        ? findSuspendedRender(
+            holder,
+            root,
+            workInProgress,
+            lanes,
+            getPositionHash(workInProgress),
+            false,
+          )
+        : null;
+    if (suspended !== null) {
+      nextReusableHook = suspended.memoizedState;
+      const memoCache = suspended.memoCache;
+      if (
+        memoCache !== null &&
+        // An update takes over the cache only if it is that same render
+        // again. Otherwise it may be going back to what is committed, and the
+        // cache that was cloned from the committed one has that.
+        (current === null ||
+          (suspended.updateLanes === getUpdateLanes() &&
+            // Nothing has committed for this component since.
+            suspended.committedMemoCache ===
+              (current.updateQueue !== null
+                ? (current.updateQueue as any).memoCache
+                : null) &&
+            !hasPropGoneBack(suspended.props, current.memoizedProps, props) &&
+            !checkIfContextChanged({
+              lanes: NoLanes,
+              firstContext: suspended.firstContext,
+            }) &&
+            hasSameState(suspended.memoizedState, current)))
+      ) {
+        // Only the cache is shared with that render. The rest of the queue,
+        // such as its effects, belongs to a fiber that was thrown away.
+        memoCache.index = 0;
+        const updateQueue = createFunctionComponentUpdateQueue();
+        updateQueue.memoCache = memoCache;
+        workInProgress.updateQueue = updateQueue as any;
+      }
+    }
+  }
 
   // The following should have already been reset
   // currentHook = null;
@@ -691,6 +759,9 @@ function finishRenderingHooks<Props, SecondArg>(
 
   thenableIndexCounter = 0;
   thenableState = null;
+  if (enableSuspendedMemoReuse) {
+    nextReusableHook = reusableHook = null;
+  }
 
   if (didRenderTooFewHooks) {
     throw new Error(
@@ -928,6 +999,252 @@ export function resetHooksAfterThrow(): void {
   ReactSharedInternals.H = ContextOnlyDispatcher;
 }
 
+// When a component suspends, save the hooks of that render and of the
+// ancestors that were still rendering, so that the next render of each one can
+// start from its memoized values instead of computing them again.
+export function saveSuspendedRenders(
+  root: FiberRoot,
+  sourceFiber: Fiber,
+  lanes: Lanes,
+): void {
+  const holder = getSuspendedRendersHolder(root);
+  const path = [];
+  for (let f: Fiber | null = sourceFiber; f !== null; f = f.return) {
+    path.push(f);
+  }
+  // Above a boundary that keeps showing its fallback, everything completes.
+  // Otherwise the whole render may be thrown away, so save from the root.
+  const boundary = getFallbackBoundary();
+  let isBelowBoundary = boundary === null;
+  let hash = 0;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const f = path[i];
+    // The same value that getPositionHash computes going up.
+    hash = (Math.imul(hash, 31) + f.index + 1) | 0;
+    if (!isBelowBoundary) {
+      isBelowBoundary = f === boundary;
+      continue;
+    }
+    const current = f.alternate;
+    if (
+      (f.tag === FunctionComponent ||
+        f.tag === ForwardRef ||
+        f.tag === SimpleMemoComponent) &&
+      // Skip components that did not render, or have nothing to save.
+      (current === null
+        ? f.memoizedState !== null || f.updateQueue !== null
+        : f.memoizedState !== current.memoizedState ||
+          f.updateQueue !== current.updateQueue)
+    ) {
+      const updateQueue: FunctionComponentUpdateQueue | null =
+        f.updateQueue as any;
+      const entry: SuspendedRender = {
+        fiber: f,
+        lanes,
+        updateLanes: getUpdateLanes(),
+        committedMemoCache:
+          current !== null && current.updateQueue !== null
+            ? (current.updateQueue as any).memoCache
+            : null,
+        props: f.pendingProps,
+        firstContext:
+          f.dependencies !== null ? f.dependencies.firstContext : null,
+        memoizedState: f.memoizedState,
+        memoCache:
+          updateQueue !== null && updateQueue.memoCache != null
+            ? updateQueue.memoCache
+            : null,
+      };
+      let renders = holder._suspendedRenders;
+      if (renders == null) {
+        renders = holder._suspendedRenders = new Map();
+      }
+      const bucket = renders.get(hash);
+      if (bucket === undefined) {
+        renders.set(hash, [entry]);
+      } else {
+        // Replace what an earlier render saved for this position.
+        const index = bucket.indexOf(
+          findSuspendedRender(holder, root, f, lanes, hash, true) as any,
+        );
+        bucket[index === -1 ? bucket.length : index] = entry;
+      }
+    }
+  }
+}
+
+// The suspended render saved for this position. What is on the root belongs
+// to a render in specific lanes; what is on a boundary belongs to its content.
+// A render that processed the same updates as this one comes first. Without
+// one, another render still has values to reuse, unless only the same render
+// will do.
+function findSuspendedRender(
+  holder: OffscreenInstance | FiberRoot,
+  root: FiberRoot,
+  fiber: Fiber,
+  lanes: Lanes,
+  hash: number,
+  sameUpdatesOnly: boolean,
+): SuspendedRender | null {
+  const renders = holder._suspendedRenders;
+  const bucket = renders != null ? renders.get(hash) : null;
+  let mostRecent = null;
+  if (bucket != null) {
+    const updateLanes = getUpdateLanes();
+    for (let i = bucket.length - 1; i >= 0; i--) {
+      const suspended = bucket[i];
+      if (
+        (holder !== root || includesSomeLane(suspended.lanes, lanes)) &&
+        isSamePosition(suspended.fiber, fiber)
+      ) {
+        if (suspended.updateLanes === updateLanes) {
+          return suspended;
+        }
+        if (mostRecent === null && !sameUpdatesOnly) {
+          mostRecent = suspended;
+        }
+      }
+    }
+  }
+  return mostRecent;
+}
+
+// The lanes of the updates that a render at this point of the tree processes.
+// A retry of a boundary processes the same updates in another lane.
+function getUpdateLanes(): Lanes {
+  return removeLanes(getEntangledRenderLanes(), RetryLanes | OffscreenLane);
+}
+
+// Whether a prop that the suspended render changed has its committed value
+// again, so that the committed memo cache has what depends on it.
+function hasPropGoneBack(
+  suspendedProps: any,
+  committedProps: any,
+  props: any,
+): boolean {
+  if (committedProps === null) {
+    return false;
+  }
+  for (const key in props) {
+    if (
+      !is(props[key], suspendedProps[key]) &&
+      is(props[key], committedProps[key])
+    ) {
+      return true;
+    }
+  }
+  // A prop can also go back by being removed.
+  for (const key in suspendedProps) {
+    if (
+      !(key in props) &&
+      suspendedProps[key] !== undefined &&
+      committedProps[key] === undefined
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether the state of this component is still what the suspended render had:
+// no update has been added since, and no later render computed another state.
+function hasSameState(suspendedHook: Hook | null, current: Fiber): boolean {
+  let hook: Hook | null = current.memoizedState;
+  while (hook !== null && suspendedHook !== null) {
+    const queue = hook.queue;
+    if (
+      queue !== null &&
+      queue.lastRenderedReducer != null &&
+      (queue.pending !== null ||
+        !is(queue.lastRenderedState, suspendedHook.memoizedState))
+    ) {
+      return false;
+    }
+    hook = hook.next;
+    suspendedHook = suspendedHook.next;
+  }
+  return true;
+}
+
+// Suspended renders are grouped by the indices of the fibers above them, so
+// that finding one does not get slower as more of them are saved.
+function getPositionHash(fiber: Fiber): number {
+  let hash = 0;
+  let power = 1;
+  for (let f: Fiber | null = fiber; f !== null; f = f.return) {
+    // The 1 makes the depth count, for fibers that are all first children.
+    hash = (hash + Math.imul(f.index + 1, power)) | 0;
+    power = Math.imul(power, 31);
+  }
+  return hash;
+}
+
+// Where suspended renders are saved, and looked for, at this point in the tree.
+// Inside a boundary that is showing its fallback, that is the instance of the
+// boundary's hidden content, which is released when the content commits.
+// Everywhere else it is the root, because the render in progress may never
+// commit, and that is released when the lanes of that render commit.
+function getSuspendedRendersHolder(
+  root: FiberRoot,
+): OffscreenInstance | FiberRoot {
+  const boundary = getFallbackBoundary();
+  return boundary === null ? root : (boundary.child as any).stateNode;
+}
+
+// The nearest boundary whose fallback is on screen, or the outermost one if
+// the nearest is new. A new boundary is thrown away with the rest of its
+// parent's content when the parent suspends again.
+function getFallbackBoundary(): Fiber | null {
+  let boundary = getSuspenseHandler();
+  for (let i = 0; i < 2; i++) {
+    if (boundary !== null && boundary.tag === SuspenseComponent) {
+      const current = boundary.alternate;
+      const offscreen = boundary.child;
+      if (
+        current !== null &&
+        current.memoizedState !== null &&
+        current.memoizedState.dehydrated === null &&
+        offscreen !== null &&
+        offscreen.tag === OffscreenComponent &&
+        offscreen.stateNode !== null
+      ) {
+        return boundary;
+      }
+    }
+    boundary = getShellBoundary();
+  }
+  return null;
+}
+
+// A boundary that switches to its fallback takes over what suspended inside
+// it, which was saved on the root while the boundary was not hidden yet.
+export function inheritSuspendedRenders(instance: OffscreenInstance): void {
+  instance._suspendedRenders = getSuspendedRendersHolder(
+    getWorkInProgressRoot() as any,
+  )._suspendedRenders;
+}
+
+// Whether two fibers are at the same position in the tree. Fibers that were
+// never committed are compared by tag, type, key and index, up to an ancestor
+// that both renders share.
+function isSamePosition(a: Fiber, b: Fiber): boolean {
+  while (a !== b && a.alternate !== b) {
+    if (
+      a.tag !== b.tag ||
+      a.elementType !== b.elementType ||
+      a.key !== b.key ||
+      a.index !== b.index ||
+      a.return === null ||
+      b.return === null
+    ) {
+      return false;
+    }
+    a = a.return;
+    b = b.return;
+  }
+  return true;
+}
+
 export function resetHooksOnUnwind(workInProgress: Fiber): void {
   if (didScheduleRenderPhaseUpdate) {
     // There were render phase updates. These are only valid for this render
@@ -966,6 +1283,9 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   localIdCounter = 0;
   thenableIndexCounter = 0;
   thenableState = null;
+  if (enableSuspendedMemoReuse) {
+    nextReusableHook = reusableHook = null;
+  }
 }
 
 function mountWorkInProgressHook(): Hook {
@@ -978,6 +1298,9 @@ function mountWorkInProgressHook(): Hook {
 
     next: null,
   };
+  if (enableSuspendedMemoReuse) {
+    advanceReusableHook();
+  }
 
   if (workInProgressHook === null) {
     // This is the first hook in the list
@@ -989,7 +1312,18 @@ function mountWorkInProgressHook(): Hook {
   return workInProgressHook;
 }
 
+function advanceReusableHook(): void {
+  reusableHook = nextReusableHook;
+  if (reusableHook !== null) {
+    nextReusableHook = reusableHook.next;
+  }
+}
+
 function updateWorkInProgressHook(): Hook {
+  if (enableSuspendedMemoReuse) {
+    // Stays null when this render pass already created the hook.
+    reusableHook = null;
+  }
   // This function is used both for updates and for re-renders triggered by a
   // render phase update. It assumes there is either a current hook we can
   // clone, or a work-in-progress hook from a previous render pass that we can
@@ -1048,6 +1382,9 @@ function updateWorkInProgressHook(): Hook {
 
       next: null,
     };
+    if (enableSuspendedMemoReuse) {
+      advanceReusableHook();
+    }
 
     if (workInProgressHook === null) {
       // This is the first hook in the list.
@@ -2908,9 +3245,25 @@ function mountDebugValue<T>(value: T, formatterFn: ?(value: T) => mixed): void {
 
 const updateDebugValue = mountDebugValue;
 
+// The [value, deps] that the suspended render saved for the useMemo or
+// useCallback being rendered now, if its deps are the same.
+function getReusableMemo(nextDeps: Array<mixed> | null): [any, any] | null {
+  if (enableSuspendedMemoReuse && reusableHook !== null && nextDeps !== null) {
+    const saved = reusableHook.memoizedState;
+    if (isArray(saved) && areHookInputsEqual(nextDeps, saved[1])) {
+      return saved;
+    }
+  }
+  return null;
+}
+
 function mountCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
   const hook = mountWorkInProgressHook();
   const nextDeps = deps === undefined ? null : deps;
+  const saved = getReusableMemo(nextDeps);
+  if (saved !== null) {
+    return (hook.memoizedState = saved)[0];
+  }
   hook.memoizedState = [callback, nextDeps];
   return callback;
 }
@@ -2925,6 +3278,10 @@ function updateCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
       return prevState[0];
     }
   }
+  const saved = getReusableMemo(nextDeps);
+  if (saved !== null) {
+    return (hook.memoizedState = saved)[0];
+  }
   hook.memoizedState = [callback, nextDeps];
   return callback;
 }
@@ -2935,6 +3292,10 @@ function mountMemo<T>(
 ): T {
   const hook = mountWorkInProgressHook();
   const nextDeps = deps === undefined ? null : deps;
+  const saved = getReusableMemo(nextDeps);
+  if (saved !== null) {
+    return (hook.memoizedState = saved)[0];
+  }
   const nextValue = nextCreate();
   if (shouldDoubleInvokeUserFnsInHooksDEV) {
     setIsStrictModeForDevtools(true);
@@ -2961,6 +3322,10 @@ function updateMemo<T>(
     if (areHookInputsEqual(nextDeps, prevDeps)) {
       return prevState[0];
     }
+  }
+  const saved = getReusableMemo(nextDeps);
+  if (saved !== null) {
+    return (hook.memoizedState = saved)[0];
   }
   const nextValue = nextCreate();
   if (shouldDoubleInvokeUserFnsInHooksDEV) {
@@ -3535,6 +3900,8 @@ function mountId(): string {
     }
 
     id += '_';
+  } else if (enableSuspendedMemoReuse && reusableHook !== null) {
+    id = reusableHook.memoizedState;
   } else {
     // Use a lowercase r prefix for client-generated ids.
     const globalClientId = globalClientIdCounter++;
