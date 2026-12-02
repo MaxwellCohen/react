@@ -590,7 +590,8 @@ describe('useMemoCache()', () => {
       assertLog(['Suspend! [chunkB]']);
     } else {
       // Because we clone/reset the memo cache after every aborted attempt, we
-      // must process the first chunk again.
+      // must process the first chunk again. enableSuspendedMemoReuse only
+      // reuses the compiler memo cache on mount, not on update.
       assertLog(['Some expensive processing... [A2]', 'Suspend! [chunkB]']);
     }
 
