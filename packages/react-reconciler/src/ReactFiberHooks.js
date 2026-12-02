@@ -558,6 +558,7 @@ export function renderWithHooks<Props, SecondArg>(
             workInProgress,
             lanes,
             getPositionHash(workInProgress),
+            false,
           )
         : null;
     if (suspended !== null) {
@@ -570,6 +571,11 @@ export function renderWithHooks<Props, SecondArg>(
         // cache that was cloned from the committed one has that.
         (current === null ||
           (suspended.updateLanes === getUpdateLanes() &&
+            // Nothing has committed for this component since.
+            suspended.committedMemoCache ===
+              (current.updateQueue !== null
+                ? (current.updateQueue as any).memoCache
+                : null) &&
             (shallowEqual(suspended.props, workInProgress.pendingProps) ||
               !shallowEqual(
                 current.memoizedProps,
@@ -1041,6 +1047,10 @@ export function saveSuspendedRenders(
         fiber: f,
         lanes,
         updateLanes: getUpdateLanes(),
+        committedMemoCache:
+          current !== null && current.updateQueue !== null
+            ? (current.updateQueue as any).memoCache
+            : null,
         props: f.pendingProps,
         firstContext:
           f.dependencies !== null ? f.dependencies.firstContext : null,
@@ -1060,7 +1070,7 @@ export function saveSuspendedRenders(
       } else {
         // Replace what an earlier render saved for this position.
         const index = bucket.indexOf(
-          findSuspendedRender(holder, root, f, lanes, hash) as any,
+          findSuspendedRender(holder, root, f, lanes, hash, true) as any,
         );
         bucket[index === -1 ? bucket.length : index] = entry;
       }
@@ -1070,28 +1080,38 @@ export function saveSuspendedRenders(
 
 // The suspended render saved for this position. What is on the root belongs
 // to a render in specific lanes; what is on a boundary belongs to its content.
+// A render that processed the same updates as this one comes first. Without
+// one, the most recent render still has values to reuse, unless only the same
+// render will do.
 function findSuspendedRender(
   holder: OffscreenInstance | FiberRoot,
   root: FiberRoot,
   fiber: Fiber,
   lanes: Lanes,
   hash: number,
+  sameUpdatesOnly: boolean,
 ): SuspendedRender | null {
   const renders = holder._suspendedRenders;
   const bucket = renders != null ? renders.get(hash) : null;
+  let mostRecent = null;
   if (bucket != null) {
-    // The most recent one first.
+    const updateLanes = getUpdateLanes();
     for (let i = bucket.length - 1; i >= 0; i--) {
       const suspended = bucket[i];
       if (
         (holder !== root || includesSomeLane(suspended.lanes, lanes)) &&
         isSamePosition(suspended.fiber, fiber)
       ) {
-        return suspended;
+        if (suspended.updateLanes === updateLanes) {
+          return suspended;
+        }
+        if (mostRecent === null && !sameUpdatesOnly) {
+          mostRecent = suspended;
+        }
       }
     }
   }
-  return null;
+  return mostRecent;
 }
 
 // The lanes of the updates that a render at this point of the tree processes.

@@ -1226,5 +1226,62 @@ describe('ReactSuspendedMemoReuse', () => {
       'id0',
       'Async text requested [id1]',
     ]);
+
+    await act(() => {
+      resolveTextRequests('id1');
+      resolveTextRequests('Q');
+      resolveTextRequests('X');
+    });
+    assertLog(['X', 'id1', 'Q']);
+    expect(root).toMatchRenderedOutput('Xid1Q');
+  });
+
+  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
+  it('compiled: settles when a Transition that cannot commit also renders a boundary in its fallback', async () => {
+    let setText;
+    let setOutside;
+    function Outside() {
+      const [text, _setOutside] = useState(null);
+      setOutside = _setOutside;
+      return text === null ? null : <AsyncText text={text} />;
+    }
+    function Parent() {
+      const [text, _setText] = useState('A');
+      setText = _setText;
+      return (
+        <>
+          {boundary(<CompiledAsyncText text={text} />)}
+          <Outside />
+        </>
+      );
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<Parent />));
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+
+    // The Transition suspends outside of the boundary, so it cannot commit.
+    await act(() =>
+      startTransition(() => {
+        setText('B');
+        setOutside('X');
+      }),
+    );
+    assertLog([
+      'Async text requested [B]',
+      'Loading...',
+      'Async text requested [X]',
+    ]);
+
+    // The urgent update shows the fallback. Both it and the Transition now
+    // render the content of the boundary, each with its own saved render.
+    await act(() => setText('B'));
+    assertLog(['Async text requested [B]', 'Loading...']);
+
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B']);
+    expect(root).toMatchRenderedOutput('B');
   });
 });
