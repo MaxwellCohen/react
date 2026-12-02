@@ -41,6 +41,10 @@ export function createThenableState(): ThenableState {
   return [];
 }
 
+export function hasTrackedThenables(thenableState: ThenableState): boolean {
+  return thenableState.length > 0;
+}
+
 export function trackUsedThenable<T>(
   thenableState: ThenableState,
   thenable: Thenable<T>,

@@ -201,6 +201,7 @@ import {
   SuspenseException,
   getSuspendedThenable,
   ensureSuspendableThenableStateDEV,
+  hasTrackedThenables,
   getSuspendedCallSiteStackDEV,
   getSuspendedCallSiteDebugTaskDEV,
   setCaptureSuspendedCallSiteDEV,
@@ -4982,7 +4983,10 @@ function abortTask(task: Task, request: Request): void {
       }
       pushHaltedAwaitOnComponentStack(task, debugInfo);
       // A component that threw a thenable directly has an empty state.
-      if (task.thenableState !== null && task.thenableState.length > 0) {
+      if (
+        task.thenableState !== null &&
+        hasTrackedThenables(task.thenableState)
+      ) {
         pushSuspendedCallSiteOnComponentStack(request, task);
       }
     }

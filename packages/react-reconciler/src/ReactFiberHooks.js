@@ -1221,10 +1221,10 @@ function hasSameState(suspendedHook: Hook | null, current: Fiber): boolean {
 }
 
 function getIndexOrKeyHash(fiber: Fiber): number {
-  const key = fiber.key;
-  if (key === null) {
+  if (fiber.key === null) {
     return fiber.index + 1;
   }
+  const key: string = fiber.key as any;
   let hash = 7;
   for (let i = 0; i < key.length; i++) {
     hash = (Math.imul(hash, 31) + key.charCodeAt(i)) | 0;
@@ -1329,10 +1329,12 @@ export function inheritHydratingSuspendedRenders(state: SuspenseState): void {
     return;
   }
   const lanes = getWorkInProgressRootRenderLanes();
-  let target = holder._suspendedRenders;
-  if (target == null) {
-    target = holder._suspendedRenders = new Map();
-  }
+  const target: Map<
+    number,
+    Array<SuspendedRender>,
+  > = holder._suspendedRenders != null
+    ? holder._suspendedRenders
+    : (holder._suspendedRenders = new Map());
   renders.forEach((bucket, hash) => {
     let targetBucket = target.get(hash);
     if (targetBucket === undefined) {
