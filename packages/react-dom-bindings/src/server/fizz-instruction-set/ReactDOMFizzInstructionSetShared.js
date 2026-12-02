@@ -695,24 +695,23 @@ const declarativeMarkers = new Map();
 let declarativeObserver;
 // The patches that were parsed, or are being parsed, since the last sentinel.
 const declarativePatches = [];
-// The stylesheets that were written in front of those patches.
-const declarativeSheets = [];
 // The ids React generates: an optional identifierPrefix, then B: and a hex number.
 // Markers and templates with any other name belong to the page.
 const DECLARATIVE_ID = /^\?start name="([^"]*B:[\da-f]+)"$/;
 const DECLARATIVE_FOR = /B:[\da-f]+$/;
+
+// Named once: the minifier does not shorten `document`.
+const declarativeDocument = document;
 
 // Indexes the <?start> markers under `root`.
 function collectDeclarativeMarkers(root) {
   // A marker is a processing instruction in a browser that parses those, and a
   // comment in every other one. A TreeWalker and not a NodeIterator, because a
   // document has to update every live NodeIterator each time a node is removed.
-  const walker = document.createTreeWalker(root, 192);
-  let node = walker.nextNode();
+  const walker = declarativeDocument.createTreeWalker(root, 192);
+  let node;
   let unmatchedEnds = 0;
-  while (node) {
-    // The node is replaced below, so move on first.
-    const next = walker.nextNode();
+  while ((node = walker.nextNode())) {
     // Only a processing instruction has a target.
     const target = node['target'];
     // What a browser without native support parses the instruction as. Anything
@@ -723,23 +722,20 @@ function collectDeclarativeMarkers(root) {
     const start = node.previousSibling;
     // React writes the marker right behind the <!--$?--> of its boundary.
     const isMarker =
-      match &&
-      start &&
-      start.nodeType === COMMENT_NODE &&
-      start.data === SUSPENSE_PENDING_START_DATA;
+      match && start && start.data === SUSPENSE_PENDING_START_DATA;
     if (target && (isMarker || (unmatchedEnds && data === '?end '))) {
       // A comment is not a target for the parser. The <?end> is swapped as well:
       // moving a processing instruction into the document is far slower than
       // moving a comment, and this one would move with the fallback or the content.
       unmatchedEnds += isMarker ? 1 : -1;
-      const comment = document.createComment(data);
+      const comment = declarativeDocument.createComment(data);
       node.replaceWith(comment);
-      node = comment;
+      // The walker continues from the comment.
+      walker.currentNode = node = comment;
     }
     if (isMarker) {
       declarativeMarkers.set(match[1], node);
     }
-    node = next;
   }
 }
 
@@ -750,7 +746,7 @@ function collectDeclarativeMarkers(root) {
 function takeDeclarativeBoundary(id) {
   if (!declarativeMarkers.has(id)) {
     // The shell call was skipped, or this marker was parsed after it.
-    collectDeclarativeMarkers(document);
+    collectDeclarativeMarkers(declarativeDocument);
   }
   if (declarativeMarkers.has(id)) {
     const marker = declarativeMarkers.get(id);
@@ -823,38 +819,21 @@ function queueDeclarativePatch(template) {
   }
 }
 
-// The same loading state $RR keeps, which React reads too.
-function trackDeclarativeSheet(node) {
-  node['_p'] = new Promise(resolve => {
-    node.onload = node.onerror = () => {
-      node['_p'] = null;
-      resolve();
-    };
-  });
-}
-
 // Collects the patches among nodes that were added to the stream, and queues the
 // ones that are known to be complete: the ones before a sentinel. `parsing` is true
 // for nodes that the parser has only just added: nothing has run since, so a
-// stylesheet among them has not finished loading or failed yet.
+// stylesheet among them has not finished loading or failed yet, and $RPH (once the
+// server has sent it) can start tracking that.
 function collectDeclarativePatches(nodes, parsing) {
   nodes.forEach(node => {
     if (node.data === '') {
       // The sentinel. The parser does not create any other node with empty data.
       queueDeclarativePatches();
-    } else if (node.nodeName === 'LINK') {
-      if (node.hasAttribute('data-precedence')) {
-        // A stylesheet that the patches behind it depend on. $RPH moves it to where
-        // its precedence puts it, and the patches wait for it to load.
-        if (parsing) {
-          trackDeclarativeSheet(node);
-        }
-        declarativeSheets.push(node);
-      }
     } else if (node.nodeName === 'TEMPLATE') {
-      if (node.hasAttribute('for') || node.hasAttribute('data-rpf')) {
+      if (!node.hasAttribute('data-rcr')) {
+        // Any other template may be a patch. queueDeclarativePatch tells.
         declarativePatches.push(node);
-      } else if (node.hasAttribute('data-rcr')) {
+      } else {
         // The boundary errored on the server: <template data-rcr id="E:B:n">, which
         // also has the details. Let React client render it, like $RX does.
         const start = takeDeclarativeBoundary(node.id.slice(2));
@@ -865,6 +844,8 @@ function collectDeclarativePatches(nodes, parsing) {
           }
         }
       }
+    } else if (parsing && window['$RPH']) {
+      window['$RPH'](node);
     }
   });
 }
@@ -882,10 +863,11 @@ function queueDeclarativePatches() {
     patches.forEach(queueDeclarativePatch);
   };
   // The helper is defined by the script that ends the first group with a stylesheet.
-  // It hoists the stylesheets and queues the patches once those have loaded. Until
-  // there is a stylesheet there is nothing to wait for.
+  // It hoists the stylesheets that were written in front of the patches and queues
+  // the patches once those have loaded. Until there is a stylesheet there is nothing
+  // to wait for.
   if (window['$RPH']) {
-    window['$RPH'](declarativeSheets.splice(0), queue);
+    window['$RPH'](null, queue);
   } else {
     queue();
   }
@@ -900,13 +882,11 @@ export function patchDeclarativeBoundaries(root) {
     queueDeclarativePatches();
     return;
   }
-  const script = document.currentScript;
-  root = root || (script && script.parentNode) || document.body;
-  collectDeclarativeMarkers(document);
-  const observer = (declarativeObserver = new MutationObserver(
-    collectDeclarativeRecords,
-  ));
-  observer.observe(root, {childList: true});
+  const script = declarativeDocument.currentScript;
+  root = root || (script && script.parentNode) || declarativeDocument.body;
+  collectDeclarativeMarkers(declarativeDocument);
+  declarativeObserver = new MutationObserver(collectDeclarativeRecords);
+  declarativeObserver.observe(root, {childList: true});
   // Patches that were parsed before this ran. A copy, because queueing a patch
   // removes its template.
   collectDeclarativePatches(Array.from(root.childNodes));
@@ -917,15 +897,13 @@ export function patchDeclarativeBoundaries(root) {
       window['$RV']([]);
     });
   }
-  document.addEventListener('DOMContentLoaded', () => {
+  declarativeDocument.addEventListener('DOMContentLoaded', () => {
     // Nothing is still being parsed, and nothing else is coming. Patches that ended
     // up somewhere else in the document are found here too.
-    observer.disconnect();
-    // One that is already in the list is queued twice. The second time finds its
-    // boundary taken and does nothing.
-    collectDeclarativePatches(
-      document.querySelectorAll('template[for],template[data-rpf]'),
-    );
+    declarativeObserver.disconnect();
+    // One that was already collected is collected twice. The second time finds its
+    // boundary taken and does nothing. Any other template is skipped by its id.
+    collectDeclarativePatches(declarativeDocument.querySelectorAll('template'));
     queueDeclarativePatches();
   });
 }
@@ -935,26 +913,54 @@ export function patchDeclarativeBoundaries(root) {
 // all, like $RR does for a new precedence. Those are the <style data-precedence>
 // rules that arrive inside a patch, and the stylesheets that the server writes in
 // front of a patch, where a parser that applies the patch itself waits for them.
-// Returns the loading state of the stylesheets that the patches have to wait for.
-// With `queue`, calls it once those have loaded, and after every earlier `queue`:
-// patches are queued in the order they were written, a patch of a boundary after the
-// patch of its parent.
+// With `queue` it takes those stylesheets, the ones that are not in the head yet,
+// and calls `queue` once they have loaded and after every earlier `queue`: patches
+// are queued in the order they were written, a patch of a boundary after the patch
+// of its parent.
+// $RP also hands it each node that the parser adds to the stream, as a single node.
+// A stylesheet among those has not loaded or failed yet, so its loading state can be
+// tracked from here on, and it can be moved later without being loaded again.
+
 // Pending while patches wait for stylesheets to load. Later patches queue behind it.
 let declarativeReady = null;
+
+function isDeclarativeResource(node, name) {
+  return node.localName === name && node.hasAttribute('data-precedence');
+}
+
+// The same loading state $RR keeps, which React reads too. `applied` is an earlier
+// copy to remove once this one has loaded.
+function trackDeclarativeSheet(node, applied) {
+  return (node['_p'] = new Promise(resolve => {
+    node.onload = node.onerror = () => {
+      node['_p'] = null;
+      if (applied && applied.parentNode) {
+        applied.parentNode.removeChild(applied);
+      }
+      resolve();
+    };
+  }));
+}
+
 export function hoistDeclarativePatchStyles(nodes, queue) {
+  if (nodes && nodes.nodeType) {
+    if (isDeclarativeResource(nodes, 'link')) {
+      trackDeclarativeSheet(nodes);
+    }
+    return;
+  }
   const head = document.head;
   const loading = [];
-  nodes = Array.prototype.slice.call(nodes);
+  nodes = Array.prototype.slice.call(
+    nodes || document.querySelectorAll('body link[data-precedence]'),
+  );
   for (let n = 0; n < nodes.length; n++) {
     const node = nodes[n];
-    if (
-      node.nodeType !== ELEMENT_NODE ||
-      !node.hasAttribute('data-precedence')
-    ) {
+    if (node.nodeType !== ELEMENT_NODE) {
       continue;
     }
-    const isSheet = node.localName === 'link';
-    if (!isSheet && node.localName !== 'style') {
+    const isSheet = isDeclarativeResource(node, 'link');
+    if (!isSheet && !isDeclarativeResource(node, 'style')) {
       continue;
     }
     const precedence = node.getAttribute('data-precedence');
@@ -985,15 +991,7 @@ export function hoistDeclarativePatchStyles(nodes, queue) {
         if (applied) {
           inserted = node.cloneNode();
         }
-        sheetLoading = inserted['_p'] = new Promise(resolve => {
-          inserted.onload = inserted.onerror = () => {
-            inserted['_p'] = null;
-            if (applied && applied.parentNode) {
-              applied.parentNode.removeChild(applied);
-            }
-            resolve();
-          };
-        });
+        sheetLoading = trackDeclarativeSheet(inserted, applied);
       }
       parent.insertBefore(inserted, before);
     }
@@ -1018,5 +1016,4 @@ export function hoistDeclarativePatchStyles(nodes, queue) {
       queue();
     }
   }
-  return loading;
 }
