@@ -1343,7 +1343,14 @@ export function inheritHydratingSuspendedRenders(state: SuspenseState): void {
     }
     for (let i = 0; i < bucket.length; i++) {
       const suspended = bucket[i];
-      if (!targetBucket.some(other => other.fiber === suspended.fiber)) {
+      let alreadySaved = false;
+      for (let j = 0; j < targetBucket.length; j++) {
+        if (targetBucket[j].fiber === suspended.fiber) {
+          alreadySaved = true;
+          break;
+        }
+      }
+      if (!alreadySaved) {
         // What is on the root belongs to the lanes that render it.
         targetBucket.push(holder === root ? {...suspended, lanes} : suspended);
       }
