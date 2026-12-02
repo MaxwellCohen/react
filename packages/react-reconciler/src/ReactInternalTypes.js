@@ -85,9 +85,6 @@ export type SuspendedRender = {
   fiber: Fiber,
   lanes: Lanes,
   updateLanes: Lanes,
-  committedMemoCache: ?MemoCache,
-  props: any,
-  firstContext: ContextDependency<mixed> | null,
   memoizedState: any,
   memoCache: MemoCache | null,
 };
