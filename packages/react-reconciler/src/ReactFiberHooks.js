@@ -1357,8 +1357,7 @@ function isInsideBoundary(fiber: Fiber, boundary: Fiber): boolean {
 
 // Whether two fibers are at the same position in the tree. Fibers that were
 // never committed are compared by tag, type and key, and by index unless they
-// are keyed, up to an ancestor
-// that both renders share.
+// are keyed, up to an ancestor that both renders share.
 function isSamePosition(a: Fiber, b: Fiber): boolean {
   while (a !== b && a.alternate !== b) {
     if (

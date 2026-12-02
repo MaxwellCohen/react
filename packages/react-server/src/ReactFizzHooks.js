@@ -382,6 +382,19 @@ export function getThenableStateAfterSuspending(): null | ThenableState {
   return state;
 }
 
+// A component that throws a thenable directly, instead of using `use`, has no
+// thenable state. Give it an empty one, so that the retry has a key to find the
+// hooks it had.
+export function getThenableStateAfterThrowing(): null | ThenableState {
+  if (enableSuspendedMemoReuse && suspendedHooks !== null) {
+    const state = createThenableState();
+    (suspendedHooksByThenableState as any).set(state, suspendedHooks);
+    suspendedHooks = null;
+    return state;
+  }
+  return null;
+}
+
 export function checkDidRenderIdHook(): boolean {
   // This should be called immediately after every finishHooks call.
   // Conceptually, it's part of the return value of finishHooks; it's only a
