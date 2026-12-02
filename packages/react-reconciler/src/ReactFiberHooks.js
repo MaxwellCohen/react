@@ -991,35 +991,41 @@ export function resetHooksAfterThrow(): void {
 // remount at the same position starts from their hooks.
 export function collectSuspendedMounts(
   holder: Fiber | null,
-  parent: Fiber | null = holder,
-  mounts: Array<SuspendedMount> = [],
 ): Array<SuspendedMount> {
-  if (
-    parent === null ||
-    (parent.alternate !== null && parent.child === parent.alternate.child)
-  ) {
-    // These children were not rendered in this attempt.
+  const mounts: Array<SuspendedMount> = [];
+  if (holder === null) {
     return mounts;
   }
-  let f = parent.child;
-  while (f !== null) {
-    const next = f.sibling;
-    const path =
-      f.alternate === null &&
-      (f.tag === FunctionComponent ||
-        f.tag === ForwardRef ||
-        f.tag === SimpleMemoComponent) &&
-      (f.memoizedState !== null || f.updateQueue !== null)
-        ? getPath(f, holder)
-        : null;
-    collectSuspendedMounts(holder, f, mounts);
-    if (path !== null) {
-      mounts.push({fiber: f, path});
-      // Detach it so that it doesn't keep the abandoned tree alive.
-      f.return = f.child = f.sibling = null;
+  let f: Fiber = holder;
+  do {
+    // Only go down into children that were rendered in this attempt.
+    while (
+      f.child !== null &&
+      (f.alternate === null || f.child !== f.alternate.child)
+    ) {
+      f = f.child;
     }
-    f = next;
-  }
+    while (f !== holder) {
+      const parent: Fiber = f.return as any;
+      const next = f.sibling;
+      if (
+        f.alternate === null &&
+        (f.tag === FunctionComponent ||
+          f.tag === ForwardRef ||
+          f.tag === SimpleMemoComponent) &&
+        (f.memoizedState !== null || f.updateQueue !== null)
+      ) {
+        mounts.push({fiber: f, path: getPath(f, holder)});
+        // Detach it so that it doesn't keep the abandoned tree alive.
+        f.return = f.child = f.sibling = null;
+      }
+      if (next !== null) {
+        f = next;
+        break;
+      }
+      f = parent;
+    }
+  } while (f !== holder);
   return mounts;
 }
 
