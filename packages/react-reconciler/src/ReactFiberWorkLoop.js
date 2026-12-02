@@ -3717,11 +3717,11 @@ function commitRoot(
   );
   if (
     enableSuspendedMemoReuse &&
-    ((root._suspendedMountsLanes as any) & ~remainingLanes) !== NoLanes
+    ((root._suspendedRendersLanes as any) & ~remainingLanes) !== NoLanes
   ) {
-    // A render that saved its suspended mounts on the root has committed.
-    root._suspendedMounts = null;
-    root._suspendedMountsLanes = NoLanes;
+    // A Transition that saved its suspended renders on the root has committed.
+    root._suspendedRenders = null;
+    root._suspendedRendersLanes = NoLanes;
   }
 
   // Reset this before firing side effects so we can detect recursive updates.

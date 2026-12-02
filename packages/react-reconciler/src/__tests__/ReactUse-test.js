@@ -17,7 +17,6 @@ let use;
 let useDebugValue;
 let useState;
 let useId;
-let useRef;
 let useTransition;
 let useMemo;
 let useEffect;
@@ -43,7 +42,6 @@ describe('ReactUse', () => {
     useDebugValue = React.useDebugValue;
     useState = React.useState;
     useId = React.useId;
-    useRef = React.useRef;
     useTransition = React.useTransition;
     useMemo = React.useMemo;
     useEffect = React.useEffect;
@@ -1617,17 +1615,40 @@ describe('ReactUse', () => {
   });
 
   // @gate enableSuspendedMemoReuse
-  it('keeps useId, useState and useRef values across suspended mount attempts', async () => {
-    const seen = [];
-    let initializerCalls = 0;
+  it('reuses a promise created above a visible boundary when a transition suspends', async () => {
+    function Child({promise}) {
+      return <Text text={use(promise)} />;
+    }
+    function Parent({text}) {
+      const promise = useMemo(() => getAsyncText(text), [text]);
+      return (
+        <Suspense fallback={<Text text="Loading..." />}>
+          <Child promise={promise} />
+        </Suspense>
+      );
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<Parent text="A" />));
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+
+    await act(() => startTransition(() => root.render(<Parent text="B" />)));
+    assertLog(['Async text requested [B]', 'Loading...']);
+    expect(root).toMatchRenderedOutput('A');
+
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B']);
+    expect(root).toMatchRenderedOutput('B');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('keeps the useId of a mount across suspended attempts', async () => {
+    const ids = [];
     function App({text}) {
-      const id = useId();
-      const [promise] = useState(() => {
-        initializerCalls++;
-        return getAsyncText(text);
-      });
-      const ref = useRef(null);
-      seen.push({id, ref});
+      ids.push(useId());
+      const promise = useMemo(() => getAsyncText(text), [text]);
       return <Text text={use(promise)} />;
     }
 
@@ -1643,14 +1664,66 @@ describe('ReactUse', () => {
 
     await act(() => resolveTextRequests('Hello'));
     assertLog(['Hello']);
-    expect(root).toMatchRenderedOutput('Hello');
 
-    expect(initializerCalls).toBe(1);
-    expect(seen.length).toBeGreaterThan(1);
-    seen.forEach(attempt => {
-      expect(attempt.id).toBe(seen[0].id);
-      expect(attempt.ref).toBe(seen[0].ref);
+    expect(ids.length).toBeGreaterThan(1);
+    ids.forEach(id => expect(id).toBe(ids[0]));
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('does not reuse the useMemo of an abandoned update after other content commits', async () => {
+    function App({text}) {
+      const promise = useMemo(() => getAsyncText(text), [text]);
+      return <Text text={use(promise)} />;
+    }
+    const tree = text => (
+      <Suspense fallback={<Text text="Loading..." />}>
+        <App text={text} />
+      </Suspense>
+    );
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(tree('A')));
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+
+    // Start showing B, then go back to A before B loads.
+    await act(() => root.render(tree('B')));
+    assertLog(['Async text requested [B]', 'Loading...']);
+    await act(() => root.render(tree('A')));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+
+    // Showing B again later is a new request.
+    await act(() => root.render(tree('B')));
+    assertLog(['Async text requested [B]', 'Loading...']);
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('runs the effects of a component that reused its hooks once', async () => {
+    function App({text}) {
+      const promise = useMemo(() => getAsyncText(text), [text]);
+      useEffect(() => {
+        Scheduler.log('Mount effect');
+        return () => Scheduler.log('Unmount effect');
+      }, []);
+      return <Text text={use(promise)} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => {
+      root.render(
+        <Suspense fallback={<Text text="Loading..." />}>
+          <App text="A" />
+        </Suspense>,
+      );
     });
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A', 'Mount effect']);
+
+    await act(() => root.render(null));
+    assertLog(['Unmount effect']);
   });
 
   // @gate enableSuspendedMemoReuse

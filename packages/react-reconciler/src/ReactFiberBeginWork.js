@@ -2402,9 +2402,9 @@ function updateSuspenseComponent(
         suspendedPrimaryChildFragment !== null &&
         suspendedPrimaryChildFragment.stateNode !== null
       ) {
-        // Keep the mounts that suspended in the primary tree this one replaces.
-        primaryChildFragment.stateNode._suspendedMounts =
-          suspendedPrimaryChildFragment.stateNode._suspendedMounts;
+        // Keep what suspended in the primary tree that this one replaces.
+        primaryChildFragment.stateNode._suspendedRenders =
+          suspendedPrimaryChildFragment.stateNode._suspendedRenders;
       }
       return next;
     } else if (enableCPUSuspense && nextProps.defer === true) {

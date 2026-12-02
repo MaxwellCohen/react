@@ -39,7 +39,7 @@ import {
   enableUpdaterTracking,
   enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
-import {saveSuspendedMounts} from './ReactFiberHooks';
+import {saveSuspendedRenders} from './ReactFiberHooks';
 import {createCapturedValueAtFiber} from './ReactCapturedValue';
 import {
   enqueueCapturedUpdate,
@@ -290,7 +290,7 @@ function throwException(
       // Mark the nearest Suspense boundary to switch to rendering a fallback.
       const suspenseBoundary = getSuspenseHandler();
       if (enableSuspendedMemoReuse) {
-        saveSuspendedMounts(
+        saveSuspendedRenders(
           root,
           suspenseBoundary,
           sourceFiber,

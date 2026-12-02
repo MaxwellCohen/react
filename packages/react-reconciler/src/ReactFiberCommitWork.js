@@ -2527,8 +2527,8 @@ function commitMutationEffectsOnFiber(
       commitReconciliationEffects(finishedWork, lanes);
 
       if (enableSuspendedMemoReuse && !isHidden) {
-        // The content committed, so the mounts that suspended are done.
-        finishedWork.stateNode._suspendedMounts = null;
+        // The content committed, so the renders that suspended are done.
+        finishedWork.stateNode._suspendedRenders = null;
       }
 
       if (flags & Visibility) {
