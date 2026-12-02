@@ -703,7 +703,20 @@ describe('ReactDOMFizzServer declarative patching', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it('client renders an errored boundary as soon as its marker arrives', async () => {
+  async function clientRendersErroredBoundary(withRuntime) {
+    if (withRuntime) {
+      // What React checks to tell that $RP reveals the boundaries. $RP leaves the
+      // marker of an errored boundary to React.
+      window.$RP = () => {};
+    }
+    try {
+      await clientRendersErroredBoundaryImpl();
+    } finally {
+      delete window.$RP;
+    }
+  }
+
+  async function clientRendersErroredBoundaryImpl() {
     Object.defineProperty(document, 'readyState', {
       configurable: true,
       get: () => 'loading',
@@ -760,5 +773,13 @@ describe('ReactDOMFizzServer declarative patching', () => {
     expect(container.querySelectorAll('.client').length).toBe(1);
     expect(errors.length).toBe(1);
     expect(errors[0].digest).toBe('digest-2');
+  }
+
+  it('client renders an errored boundary as soon as its marker arrives', async () => {
+    await clientRendersErroredBoundary(false);
+  });
+
+  it('client renders an errored boundary as soon as its marker arrives with $RP', async () => {
+    await clientRendersErroredBoundary(true);
   });
 });

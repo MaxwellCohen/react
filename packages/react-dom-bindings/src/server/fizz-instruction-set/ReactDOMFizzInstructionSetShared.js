@@ -833,20 +833,10 @@ function collectDeclarativePatches(nodes, parsing) {
       // The sentinel. The parser does not create any other node with empty data.
       queueDeclarativePatches();
     } else if (node.nodeName === 'TEMPLATE') {
-      if (!node.hasAttribute('data-rcr')) {
-        // Any other template may be a patch. queueDeclarativePatch tells.
-        declarativePatches.push(node);
-      } else {
-        // The boundary errored on the server: <template data-rcr id="E:B:n">, which
-        // also has the details. Let React client render it, like $RX does.
-        const start = takeDeclarativeBoundary(node.id.slice(2));
-        if (start) {
-          start.data = SUSPENSE_FALLBACK_START_DATA;
-          if (start['_reactRetry']) {
-            start['_reactRetry']();
-          }
-        }
-      }
+      // Any template may be a patch. queueDeclarativePatch tells. The
+      // <template data-rcr> of a boundary that errored on the server is not one:
+      // React finds it by its id and client renders the boundary.
+      declarativePatches.push(node);
     } else if (parsing && window['$RPH']) {
       window['$RPH'](node);
     }

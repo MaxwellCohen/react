@@ -4359,8 +4359,9 @@ function findDeclarativeErrorMarker(
 }
 
 // The $RP runtime is set up for this boundary: the marker is a comment, which the
-// parser does not patch, so the boundary is only revealed by $RV, and $RP flips it
-// when it errors. Like with $RC and $RX, there is nothing to detect here.
+// parser does not patch, so the boundary is only revealed by $RV. Like with $RC,
+// there is no patch to detect here. An error is still detected here: $RP leaves
+// the <template data-rcr> to React.
 function isPatchedByDeclarativeRuntime(marker: ?Node): boolean {
   return (
     marker != null &&
@@ -4395,11 +4396,11 @@ function getDeclarativeBoundaryData(instance: SuspenseInstance): string {
   ) {
     return instance.data;
   }
-  if (isPatchedByDeclarativeRuntime(instance.nextSibling)) {
-    return instance.data;
-  }
   if (findDeclarativeErrorMarker(instance) !== null) {
     return SUSPENSE_FALLBACK_START_DATA;
+  }
+  if (isPatchedByDeclarativeRuntime(instance.nextSibling)) {
+    return instance.data;
   }
   if (isDeclarativelyPatched(instance)) {
     return SUSPENSE_START_DATA;
@@ -4415,10 +4416,7 @@ function syncDeclarativelyPatchedBoundary(instance: SuspenseInstance): void {
   if (!enableFizzDeclarativePatching) {
     return;
   }
-  if (
-    instance.data !== SUSPENSE_PENDING_START_DATA ||
-    isPatchedByDeclarativeRuntime(instance.nextSibling)
-  ) {
+  if (instance.data !== SUSPENSE_PENDING_START_DATA) {
     return;
   }
   const errorMarker = findDeclarativeErrorMarker(instance);
@@ -4427,7 +4425,10 @@ function syncDeclarativelyPatchedBoundary(instance: SuspenseInstance): void {
     instance.data = SUSPENSE_FALLBACK_START_DATA;
     return;
   }
-  if (isDeclarativelyPatched(instance)) {
+  if (
+    !isPatchedByDeclarativeRuntime(instance.nextSibling) &&
+    isDeclarativelyPatched(instance)
+  ) {
     instance.data = SUSPENSE_START_DATA;
   }
 }
@@ -4532,7 +4533,8 @@ export function registerSuspenseInstanceRetry(
     if (enableFizzDeclarativePatching) {
       // Native / no-script <template for> patches never call _reactRetry, so watch
       // for the marker disappearing instead of waiting for DOMContentLoaded. Where
-      // $RP is set up it calls _reactRetry itself, and there is nothing to watch.
+      // $RP is set up it calls _reactRetry itself after a reveal, and only the
+      // error marker is watched for.
       unwatch = watchDeclarativeBoundary(instance, listener);
     }
   }
@@ -4565,11 +4567,12 @@ function watchDeclarativeBoundary(
     parentNode == null ||
     marker == null ||
     !isDeclarativePendingMarker(marker) ||
-    isPatchedByDeclarativeRuntime(marker) ||
     typeof MutationObserver !== 'function'
   ) {
     return null;
   }
+  // $RV removes the marker when it reveals, and retries by itself.
+  const revealedByRuntime = isPatchedByDeclarativeRuntime(marker);
   let watcher = declarativeBoundaryWatchers.get(ownerDocument);
   if (watcher === undefined) {
     const byMarker: Map<Node, () => void> = new Map();
@@ -4605,7 +4608,8 @@ function watchDeclarativeBoundary(
   const name = getDeclarativeBoundaryName(marker);
   const notify = () => {
     if (
-      !isDeclarativePendingMarker(instance.nextSibling) ||
+      (!revealedByRuntime &&
+        !isDeclarativePendingMarker(instance.nextSibling)) ||
       findDeclarativeErrorMarker(instance) !== null
     ) {
       syncDeclarativelyPatchedBoundary(instance);
@@ -4616,7 +4620,7 @@ function watchDeclarativeBoundary(
   if (name !== null) {
     currentWatcher.byName.set(name, notify);
   }
-  if (!currentWatcher.observed.has(parentNode)) {
+  if (!revealedByRuntime && !currentWatcher.observed.has(parentNode)) {
     currentWatcher.observed.add(parentNode);
     currentWatcher.observer.observe(parentNode, {childList: true});
   }

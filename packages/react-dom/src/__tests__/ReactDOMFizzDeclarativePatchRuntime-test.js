@@ -115,19 +115,13 @@ describe('$RP runtime (polyfill path)', () => {
     expect(document.body.textContent).toBe('fa');
   });
 
-  it('lets React client render a boundary that errored on the server', () => {
+  it('leaves the marker of a boundary that errored on the server to React', () => {
     shell(pending('B:a', 'fa') + pending('B:b', 'fb'));
-    const start = document.body.firstChild;
-    let retried = 0;
-    start._reactRetry = () => {
-      retried++;
-    };
-    // Needs no sentinel: the marker has no content to wait for.
     stream('<template data-rcr id="E:B:a" data-dgst="digest"></template>');
     window.$RP();
-    expect(start.data).toBe('$!');
-    expect(retried).toBe(1);
-    // The details stay where React reads them.
+    jest.runOnlyPendingTimers();
+    // React finds the marker by its id, with the details, and client renders the
+    // boundary. See ReactDOMFizzDeclarativePatching-test.
     expect(document.getElementById('E:B:a').dataset.dgst).toBe('digest');
     expect(document.body.textContent).toBe('fafb');
   });
