@@ -159,7 +159,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     expect(occurrences(out, '<template id="B:')).toBe(BOUNDARIES);
   });
 
-  it('emits <?start> ranges and <template for> patches that a script announces', async () => {
+  it('emits <?start> ranges and <template for> patches that need no script', async () => {
     const r = await render(<App count={BOUNDARIES} />, {
       unstable_declarativePatching: true,
     });
@@ -176,12 +176,11 @@ describe('ReactDOMFizzServer declarative patching', () => {
     expect(out).toContain(
       '<template for="B:0"><p class="item">item-0</p></template>',
     );
-    // A group of patches ends with a script that calls $RP(). The one after the
-    // shell defines $RP and the reveal it shares with the script path.
-    expect(out).toContain('</template><script>$RP()</script>');
-    expect(out).not.toContain('<!---->');
-    expect(occurrences(out, '<script')).toBe(2);
-    expect(occurrences(out, '$RP()</script>')).toBe(2);
+    // A group of patches ends with a sentinel. The only script is the one after
+    // the shell, which defines $RP and the reveal it shares with the script path.
+    expect(out).toContain('</template><!---->');
+    expect(occurrences(out, '<script')).toBe(1);
+    expect(occurrences(out, '$RP()</script>')).toBe(1);
     expect(occurrences(out, '$RP=')).toBe(1);
     expect(occurrences(out, '$RV=')).toBe(1);
     expect(out).not.toContain('$RC=');
@@ -221,7 +220,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     }
   });
 
-  it('needs a nonced script per flush and not per boundary', async () => {
+  it('needs far fewer nonced scripts for streamed completions', async () => {
     const nonce = 'abc123';
     const scriptRun = await render(<App count={10} />, {nonce});
     const scriptOut = await scriptRun.finish(allTexts(10));
@@ -288,9 +287,9 @@ describe('ReactDOMFizzServer declarative patching', () => {
     expect(out).toContain('<template for="B:2"><p class="item">');
     expect(out).not.toContain('$RC(');
     expect(out).not.toContain('innerHTML');
-    // Their group ends with the $RP() call, like any other.
-    expect(occurrences(out, '<script')).toBe(2);
-    expect(out).toContain('</template><script>$RP()</script>');
+    // Their group ends with the sentinel, like any other.
+    expect(occurrences(out, '<script')).toBe(1);
+    expect(out).toContain('</template><!---->');
   });
 
   // @gate enableViewTransition
@@ -382,7 +381,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     // Not every browser stalls there, and none does when $RP took the patch away
     // from the parser. $RPH moves the link into the head, in precedence order, and
     // holds the patch until it has loaded. It is defined by the script that ends this
-    // group.
+    // group in the place of the sentinel.
     expect(occurrences(out, '$RPH=')).toBe(1);
     expect(out).toMatch(
       /<\/template><script>[^<]*\$RPH=[^]*\$RP\(\)<\/script>/,

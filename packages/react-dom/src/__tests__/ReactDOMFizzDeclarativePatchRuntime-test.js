@@ -46,21 +46,10 @@ describe('$RP runtime (polyfill path)', () => {
     );
   }
 
-  // The <script>$RP()</script> the server writes after the shell and after every
-  // group of patches.
-  function call() {
-    const script = document.createElement('script');
-    document.body.appendChild(script);
-    Object.defineProperty(document, 'currentScript', {
-      value: script,
-      configurable: true,
-    });
-    window.$RP();
-  }
-
+  // The shell, and the $RP() call the server writes after it.
   function shell(html) {
     document.body.innerHTML = html;
-    call();
+    window.$RP();
   }
 
   // Appends to the body like the parser does while it streams.
@@ -77,16 +66,19 @@ describe('$RP runtime (polyfill path)', () => {
   function patch(html) {
     stream(html);
     window.$RT = -1e6;
-    call();
+    window.$RP();
     jest.runOnlyPendingTimers();
+  }
+
+  // Lets the MutationObserver deliver, as it does when the parser yields.
+  async function parserYields() {
+    await Promise.resolve();
+    await Promise.resolve();
   }
 
   // Drops the markers like a native patch does, for assertions on visible content.
   function visible() {
-    return document.body.innerHTML.replace(
-      /<!--[^>]*-->|<script><\/script>/g,
-      '',
-    );
+    return document.body.innerHTML.replace(/<!--[^>]*-->/g, '');
   }
 
   it('replaces the fallback range with the template content', () => {
@@ -97,22 +89,28 @@ describe('$RP runtime (polyfill path)', () => {
     expect(document.querySelectorAll('template').length).toBe(0);
   });
 
-  it('leaves a patch alone until it is called', () => {
+  it('queues the patches before a sentinel once the parser yields', async () => {
     shell(pending('B:a', 'fa') + pending('B:b', 'fb'));
-    patch('<template for="B:a">A</template>');
-    // Not followed by a call yet: it may still be parsing.
-    stream('<template for="B:b">B</template>');
+    window.$RT = -1e6;
+    // B:b is not followed by a sentinel: it may still be parsing.
+    stream(
+      '<template for="B:a">A</template><!----><template for="B:b">B</template>',
+    );
+    await parserYields();
     jest.runOnlyPendingTimers();
     expect(visible()).toBe('Afb<template for="B:b">B</template>');
-    patch('');
+    stream('<!---->');
+    await parserYields();
+    window.$RT = -1e6;
+    jest.runOnlyPendingTimers();
     expect(visible()).toBe('AB');
   });
 
-  it('marks a queued boundary so React does not client render it', () => {
+  it('marks a queued boundary so React does not client render it', async () => {
     shell(pending('B:a', 'fa'));
     window.$RT = window.performance.now();
-    stream('<template for="B:a">A</template>');
-    call();
+    stream('<template for="B:a">A</template><!---->');
+    await parserYields();
     expect(document.body.firstChild.data).toBe('$~');
     expect(document.body.textContent).toBe('fa');
   });
@@ -120,7 +118,7 @@ describe('$RP runtime (polyfill path)', () => {
   it('leaves the marker of a boundary that errored on the server to React', () => {
     shell(pending('B:a', 'fa') + pending('B:b', 'fb'));
     stream('<template data-rcr id="E:B:a" data-dgst="digest"></template>');
-    call();
+    window.$RP();
     jest.runOnlyPendingTimers();
     // React finds the marker by its id, with the details, and client renders the
     // boundary. See ReactDOMFizzDeclarativePatching-test.
@@ -130,21 +128,36 @@ describe('$RP runtime (polyfill path)', () => {
 
   it('queues the patches that were parsed before it was set up', () => {
     document.body.innerHTML =
-      pending('B:a', 'fa') + '<template for="B:a">A</template>';
+      pending('B:a', 'fa') + '<template for="B:a">A</template><!---->';
     window.$RT = -1e6;
-    call();
+    window.$RP();
     jest.runOnlyPendingTimers();
     expect(visible()).toBe('A');
   });
 
-  it('finds the patches of a group between nodes that something else added', () => {
-    shell(pending('B:a', 'fa') + pending('B:b', 'fb'));
-    patch('');
-    stream(
-      '<template for="B:a">A</template><script></script><div></div><template for="B:b">B</template>',
-    );
-    patch('');
-    expect(document.body.textContent).toBe('AB');
+  it('observes the element it is given instead of the body', () => {
+    document.body.innerHTML =
+      '<div id="root">' + pending('B:a', 'fa') + '</div>';
+    const root = document.getElementById('root');
+    // The external runtime passes the parent of its instruction.
+    window.$RP(root);
+    root.insertAdjacentHTML('beforeend', '<template for="B:a">A</template>');
+    window.$RT = -1e6;
+    window.$RP();
+    jest.runOnlyPendingTimers();
+    expect(root.textContent).toBe('A');
+  });
+
+  it('queues what is left when the document is done', () => {
+    shell('<div id="root">' + pending('B:a', 'fa') + '</div>');
+    // Not where the stream is observed, and without a sentinel.
+    document
+      .getElementById('root')
+      .insertAdjacentHTML('beforeend', '<template for="B:a">A</template>');
+    window.$RT = -1e6;
+    document.dispatchEvent(new window.Event('DOMContentLoaded'));
+    jest.runOnlyPendingTimers();
+    expect(document.getElementById('root').textContent).toBe('A');
   });
 
   it('drops a template whose boundary was removed instead of replacing other content', () => {
@@ -227,8 +240,7 @@ describe('$RP runtime (polyfill path)', () => {
     shell('<!--$?-->done<!--/$-->');
     const before = document.body.innerHTML;
     patch('');
-    // Only the script of the call was added.
-    expect(document.body.innerHTML).toBe(before + '<script></script>');
+    expect(document.body.innerHTML).toBe(before);
   });
 
   it('takes a processing instruction marker away from the parser', () => {
@@ -238,13 +250,13 @@ describe('$RP runtime (polyfill path)', () => {
     const end = document.createProcessingInstruction('end', '');
     document.body.insertBefore(start, document.body.childNodes[1]);
     document.body.insertBefore(end, document.body.lastChild);
-    call();
+    window.$RP();
     // A comment is not a target for a <template for>, and it still has the name
     // that React reads when the boundary errors.
     expect(start.parentNode).toBe(null);
     expect(end.parentNode).toBe(null);
     expect(document.body.innerHTML).toBe(
-      '<!--$?--><!--?start name="B:a"-->fb<!--?end --><!--/$--><script></script>',
+      '<!--$?--><!--?start name="B:a"-->fb<!--?end --><!--/$-->',
     );
     patch('<template for="B:a">done</template>');
     expect(visible()).toBe('done');
@@ -316,6 +328,20 @@ describe('$RP runtime (polyfill path)', () => {
       'http://www.w3.org/2000/svg',
     );
     expect(document.querySelectorAll('template').length).toBe(0);
+  });
+
+  it('finds a patch that only it can apply when the document is done', () => {
+    shell('<div id="root">' + pending('B:a', 'fa') + '</div>');
+    document
+      .getElementById('root')
+      .insertAdjacentHTML(
+        'beforeend',
+        '<template data-rpf="B:a"><svg>A</svg></template>',
+      );
+    window.$RT = -1e6;
+    document.dispatchEvent(new window.Event('DOMContentLoaded'));
+    jest.runOnlyPendingTimers();
+    expect(document.getElementById('root').textContent).toBe('A');
   });
 
   describe('late stylesheets', () => {
@@ -411,7 +437,7 @@ describe('$RP runtime (polyfill path)', () => {
       document.body.innerHTML = sheet('a2.css', 'a') + pending('B:a', 'fa');
       const applied = document.body.firstChild;
       Object.defineProperty(applied, 'sheet', {value: {}});
-      call();
+      window.$RP();
       patch('<template for="B:a">A</template>');
       expect(hrefs()).toEqual(['a.css', 'a2.css', 'b']);
       expect(applied.parentNode).toBe(document.body);
@@ -424,7 +450,6 @@ describe('$RP runtime (polyfill path)', () => {
     it('copies a stylesheet that already applies once', async () => {
       shell(pending('B:a', 'fa') + pending('B:b', 'fb'));
       stream(sheet('a2.css', 'a') + '<template for="B:a">A</template>');
-      // The parser waits for a stylesheet before it runs the script after it.
       const applied = document.body.querySelector('link');
       Object.defineProperty(applied, 'sheet', {value: {}});
       patch('');
@@ -435,6 +460,17 @@ describe('$RP runtime (polyfill path)', () => {
       await loaded('a2.css');
       expect(applied.parentNode).toBe(null);
       expect(visible()).toBe('AB');
+    });
+
+    it('waits when the stylesheets and the sentinel are seen by the observer', async () => {
+      shell(pending('B:a', 'fa'));
+      stream(sheet('a2.css', 'a') + '<template for="B:a">A</template><!---->');
+      await parserYields();
+      expect(hrefs()).toEqual(['a.css', 'a2.css', 'b']);
+      jest.runOnlyPendingTimers();
+      expect(document.body.textContent).toBe('fa');
+      await loaded('a2.css');
+      expect(visible()).toBe('A');
     });
   });
 
@@ -508,9 +544,9 @@ describe('$RP runtime (polyfill path)', () => {
       fixture();
       window.$RT = window.performance.now();
       stream(parent);
-      call();
+      window.$RP();
       stream(child);
-      call();
+      window.$RP();
       jest.runOnlyPendingTimers();
       expect(transitions.length).toBe(1);
       transitions[0].options.update();
@@ -522,9 +558,9 @@ describe('$RP runtime (polyfill path)', () => {
     shell(pending('B:a', 'fa') + pending('B:b', 'fb'));
     window.$RT = window.performance.now();
     stream('<template for="B:a">A</template>');
-    call();
+    window.$RP();
     stream('<template for="B:b">B</template>');
-    call();
+    window.$RP();
     jest.advanceTimersByTime(100);
     expect(document.body.textContent).toBe('fafb');
     jest.advanceTimersByTime(300);
@@ -543,134 +579,5 @@ describe('$RP runtime (polyfill path)', () => {
     jest.runOnlyPendingTimers();
     expect(visible()).toBe('done');
     expect(called).toBe(1);
-  });
-});
-
-// The external runtime can not be called by the stream. Its $RP observes the element
-// the stream is appended to, and the server ends each group of patches with an empty
-// comment (the sentinel). This runs the source of the instruction set, which reads
-// the globals of the page.
-describe('$RP of the external runtime', () => {
-  const globalNames = [
-    'window',
-    'document',
-    'MutationObserver',
-    'requestAnimationFrame',
-  ];
-  let savedGlobals;
-  let window;
-  let document;
-
-  beforeEach(() => {
-    JSDOM = require('jsdom').JSDOM;
-    const jsdom = new JSDOM(
-      '<!DOCTYPE html><html><head></head><body></body></html>',
-      {runScripts: 'outside-only', pretendToBeVisual: true},
-    );
-    window = jsdom.window;
-    document = window.document;
-    savedGlobals = globalNames.map(name => global[name]);
-    globalNames.forEach(name => {
-      global[name] = name === 'window' ? window : window[name];
-    });
-    jest.resetModules();
-    const instructions = require('react-dom-bindings/src/server/fizz-instruction-set/ReactDOMFizzInstructionSetShared');
-    window.$RB = [];
-    window.$RV = instructions.revealCompletedBoundaries;
-    window.$RPH = instructions.hoistDeclarativePatchStyles;
-    window.$RP = instructions.observeDeclarativeBoundaries;
-    window.$RT = -1e6;
-  });
-
-  afterEach(() => {
-    globalNames.forEach((name, i) => {
-      global[name] = savedGlobals[i];
-    });
-  });
-
-  function pending(name, fallback) {
-    return (
-      '<!--$?--><?start name="' + name + '">' + fallback + '<?end><!--/$-->'
-    );
-  }
-
-  function stream(html, parent) {
-    const template = document.createElement('template');
-    template.innerHTML = html;
-    (parent || document.body).appendChild(template.content);
-  }
-
-  // Lets the MutationObserver deliver, as it does when the parser yields.
-  async function parserYields() {
-    await Promise.resolve();
-    await Promise.resolve();
-    jest.runOnlyPendingTimers();
-  }
-
-  function visible() {
-    return document.body.innerHTML.replace(/<!--[^>]*-->/g, '');
-  }
-
-  it('queues the patches before a sentinel once the parser yields', async () => {
-    document.body.innerHTML = pending('B:a', 'fa') + pending('B:b', 'fb');
-    window.$RP(document.body);
-    // B:b is not followed by a sentinel: it may still be parsing.
-    stream(
-      '<template for="B:a">A</template><!----><template for="B:b">B</template>',
-    );
-    await parserYields();
-    expect(visible()).toBe('Afb<template for="B:b">B</template>');
-    stream('<!---->');
-    await parserYields();
-    expect(visible()).toBe('AB');
-  });
-
-  it('queues the patches that were parsed before it was set up', async () => {
-    document.body.innerHTML =
-      pending('B:a', 'fa') + '<template for="B:a">A</template><!---->';
-    window.$RP(document.body);
-    jest.runOnlyPendingTimers();
-    expect(visible()).toBe('A');
-  });
-
-  it('observes the element it is given instead of the body', async () => {
-    document.body.innerHTML =
-      '<div id="root">' + pending('B:a', 'fa') + '</div>';
-    const root = document.getElementById('root');
-    // The parent of the instruction that sets it up.
-    window.$RP(root);
-    stream('<template for="B:a">A</template><!---->', root);
-    await parserYields();
-    expect(root.textContent).toBe('A');
-  });
-
-  it('queues what is left when the document is done', () => {
-    document.body.innerHTML =
-      '<div id="root">' + pending('B:a', 'fa') + '</div>';
-    window.$RP(document.body);
-    // Not where the stream is observed, and without a sentinel.
-    stream('<template for="B:a">A</template>', document.getElementById('root'));
-    document.dispatchEvent(new window.Event('DOMContentLoaded'));
-    jest.runOnlyPendingTimers();
-    expect(document.getElementById('root').textContent).toBe('A');
-  });
-
-  it('waits for the stylesheets in front of a patch', async () => {
-    document.body.innerHTML = pending('B:a', 'fa');
-    window.$RP(document.body);
-    stream(
-      '<link rel="stylesheet" href="a.css" data-precedence="a" blocking="render">' +
-        '<template for="B:a">A</template><!---->',
-    );
-    await parserYields();
-    const link = document.head.querySelector('link[href="a.css"]');
-    expect(link).not.toBe(null);
-    expect(document.body.textContent).toBe('fa');
-    link.dispatchEvent(new window.Event('load'));
-    for (let i = 0; i < 5; i++) {
-      await Promise.resolve();
-    }
-    jest.runOnlyPendingTimers();
-    expect(visible()).toBe('A');
   });
 });
