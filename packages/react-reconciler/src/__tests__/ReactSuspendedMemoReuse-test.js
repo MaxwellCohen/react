@@ -1155,4 +1155,76 @@ describe('ReactSuspendedMemoReuse', () => {
     assertLog(['id0', 'Q']);
     expect(root).toMatchRenderedOutput('id0Q');
   });
+
+  // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
+  it('compiled: an urgent render does not take the cache of a Transition that suspended inside a fallback', async () => {
+    let setId;
+    let setSibling;
+    let setOutside;
+    let setTick;
+    // The tick prop makes App render in every attempt.
+    function App(t0) {
+      const $ = c(2);
+      const [id, _setId] = useState(0);
+      setId = _setId;
+      let promise;
+      if ($[0] !== id) {
+        promise = getAsyncText('id' + id);
+        $[0] = id;
+        $[1] = promise;
+      } else {
+        promise = $[1];
+      }
+      return <Text text={use(promise)} />;
+    }
+    function Optional({setterRef}) {
+      const [text, setText] = useState(null);
+      setterRef(setText);
+      return text === null ? null : <AsyncText text={text} />;
+    }
+    function Parent() {
+      const [tick, _setTick] = useState(0);
+      setTick = _setTick;
+      return (
+        <>
+          <Optional setterRef={set => (setOutside = set)} />
+          <Suspense fallback={<Text text="Loading..." />}>
+            <App tick={tick} />
+            <Optional setterRef={set => (setSibling = set)} />
+          </Suspense>
+        </>
+      );
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<Parent />));
+    assertLog(['Async text requested [id0]', 'Loading...']);
+    await act(() => resolveTextRequests('id0'));
+    assertLog(['id0']);
+
+    // The sibling puts the boundary into its fallback.
+    await act(() => setSibling('Q'));
+    assertLog(['Async text requested [Q]', 'Loading...']);
+
+    // This Transition suspends outside the boundary too, so it does not commit.
+    await act(() =>
+      startTransition(() => {
+        setId(1);
+        setOutside('X');
+      }),
+    );
+    assertLog(['Async text requested [X]', 'Async text requested [id1]']);
+
+    // An urgent render skips the Transition, so App has the committed state.
+    await act(() => setTick(1));
+    // There is no request for id0. The Transition then renders again, and
+    // makes its own request again because the state it saw was rendered over.
+    assertLog([
+      'id0',
+      'Loading...',
+      'Async text requested [id1]',
+      'id0',
+      'Async text requested [id1]',
+    ]);
+  });
 });

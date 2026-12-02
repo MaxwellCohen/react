@@ -56,6 +56,7 @@ import {
   NoLane,
   SyncLane,
   OffscreenLane,
+  RetryLanes,
   DeferredLane,
   NoLanes,
   isSubsetOfLanes,
@@ -113,6 +114,7 @@ import {
 import {
   getWorkInProgressRoot,
   getWorkInProgressRootRenderLanes,
+  getEntangledRenderLanes,
   scheduleUpdateOnFiber,
   requestUpdateLane,
   requestDeferredLane,
@@ -567,7 +569,7 @@ export function renderWithHooks<Props, SecondArg>(
         // again. Otherwise it may be going back to what is committed, and the
         // cache that was cloned from the committed one has that.
         (current === null ||
-          ((holder !== root || suspended.lanes === lanes) &&
+          (suspended.updateLanes === getUpdateLanes() &&
             (shallowEqual(suspended.props, workInProgress.pendingProps) ||
               !shallowEqual(
                 current.memoizedProps,
@@ -1038,6 +1040,7 @@ export function saveSuspendedRenders(
       const entry: SuspendedRender = {
         fiber: f,
         lanes,
+        updateLanes: getUpdateLanes(),
         props: f.pendingProps,
         firstContext:
           f.dependencies !== null ? f.dependencies.firstContext : null,
@@ -1089,6 +1092,12 @@ function findSuspendedRender(
     }
   }
   return null;
+}
+
+// The lanes of the updates that a render at this point of the tree processes.
+// A retry of a boundary processes the same updates in another lane.
+function getUpdateLanes(): Lanes {
+  return removeLanes(getEntangledRenderLanes(), RetryLanes | OffscreenLane);
 }
 
 // Whether the state of this component is still what the suspended render had:

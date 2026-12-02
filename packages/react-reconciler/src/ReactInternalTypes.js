@@ -84,6 +84,7 @@ export type Dependencies = {
 export type SuspendedRender = {
   fiber: Fiber,
   lanes: Lanes,
+  updateLanes: Lanes,
   props: any,
   firstContext: ContextDependency<mixed> | null,
   memoizedState: any,
