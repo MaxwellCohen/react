@@ -1017,7 +1017,7 @@ export function saveSuspendedRenders(
   for (let i = path.length - 1; i >= 0; i--) {
     const f = path[i];
     // The same value that getPositionHash computes going up.
-    hash = (Math.imul(hash, 31) + f.index) | 0;
+    hash = (Math.imul(hash, 31) + f.index + 1) | 0;
     if (!isBelowBoundary) {
       isBelowBoundary = f === boundary;
       continue;
@@ -1117,7 +1117,8 @@ function getPositionHash(fiber: Fiber): number {
   let hash = 0;
   let power = 1;
   for (let f: Fiber | null = fiber; f !== null; f = f.return) {
-    hash = (hash + Math.imul(f.index, power)) | 0;
+    // The 1 makes the depth count, for fibers that are all first children.
+    hash = (hash + Math.imul(f.index + 1, power)) | 0;
     power = Math.imul(power, 31);
   }
   return hash;
