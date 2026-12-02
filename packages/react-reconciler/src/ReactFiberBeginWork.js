@@ -2398,7 +2398,7 @@ function updateSuspenseComponent(
 
       const next = bailoutOffscreenComponent(null, primaryChildFragment);
       if (enableSuspendedMemoReuse) {
-        inheritSuspendedRenders(primaryChildFragment.stateNode);
+        inheritSuspendedRenders(workInProgress, primaryChildFragment.stateNode);
       }
       return next;
     } else if (enableCPUSuspense && nextProps.defer === true) {
@@ -2522,7 +2522,7 @@ function updateSuspenseComponent(
       );
       workInProgress.memoizedState = SUSPENDED_MARKER;
       if (enableSuspendedMemoReuse && prevState === null) {
-        inheritSuspendedRenders(primaryChildFragment.stateNode);
+        inheritSuspendedRenders(workInProgress, primaryChildFragment.stateNode);
       }
       return bailoutOffscreenComponent(current.child, primaryChildFragment);
     } else {

@@ -1011,23 +1011,14 @@ export function saveSuspendedRenders(
   lanes: Lanes,
 ): void {
   const holder = getSuspendedRendersHolder(root);
-  const path = [];
-  for (let f: Fiber | null = sourceFiber; f !== null; f = f.return) {
-    path.push(f);
-  }
   // Above a boundary that keeps showing its fallback, everything completes.
-  // Otherwise the whole render may be thrown away, so save from the root.
+  // Otherwise the whole render may be thrown away, so save up to the root.
   const boundary = getFallbackBoundary();
-  let isBelowBoundary = boundary === null;
-  let hash = 0;
-  for (let i = path.length - 1; i >= 0; i--) {
-    const f = path[i];
-    // The same value that getPositionHash computes going up.
-    hash = (Math.imul(hash, 31) + f.index + 1) | 0;
-    if (!isBelowBoundary) {
-      isBelowBoundary = f === boundary;
-      continue;
-    }
+  for (
+    let f: Fiber | null = sourceFiber;
+    f !== null && f !== boundary;
+    f = f.return
+  ) {
     const current = f.alternate;
     if (
       (f.tag === FunctionComponent ||
@@ -1058,6 +1049,7 @@ export function saveSuspendedRenders(
             ? updateQueue.memoCache
             : null,
       };
+      const hash = getPositionHash(f);
       let renders = holder._suspendedRenders;
       if (renders == null) {
         renders = holder._suspendedRenders = new Map();
@@ -1220,11 +1212,43 @@ function getFallbackBoundary(): Fiber | null {
 }
 
 // A boundary that switches to its fallback takes over what suspended inside
-// it, which was saved on the root while the boundary was not hidden yet.
-export function inheritSuspendedRenders(instance: OffscreenInstance): void {
-  instance._suspendedRenders = getSuspendedRendersHolder(
+// it, which was saved on the root (or an outer boundary) while the boundary was
+// not hidden yet. It gets its own copy of only those entries, so the two
+// holders do not share a Map and the boundary does not keep the rest alive.
+export function inheritSuspendedRenders(
+  boundary: Fiber,
+  instance: OffscreenInstance,
+): void {
+  const renders = getSuspendedRendersHolder(
     getWorkInProgressRoot() as any,
   )._suspendedRenders;
+  let inherited: Map<number, Array<SuspendedRender>> | null = null;
+  if (renders != null) {
+    renders.forEach((bucket, hash) => {
+      const kept = bucket.filter(suspended =>
+        isInsideBoundary(suspended.fiber, boundary),
+      );
+      if (kept.length > 0) {
+        if (inherited === null) {
+          inherited = new Map();
+        }
+        inherited.set(hash, kept);
+      }
+    });
+  }
+  instance._suspendedRenders = inherited;
+}
+
+// Whether a saved fiber is inside this boundary. The fiber may be from an
+// earlier attempt, whose boundary fiber is not this one, so the boundary is
+// compared by position.
+function isInsideBoundary(fiber: Fiber, boundary: Fiber): boolean {
+  for (let f = fiber.return; f !== null; f = f.return) {
+    if (f.tag === SuspenseComponent && isSamePosition(f, boundary)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Whether two fibers are at the same position in the tree. Fibers that were
@@ -1595,6 +1619,26 @@ function basicStateReducer<S>(state: S, action: BasicStateAction<S>): S {
   return typeof action === 'function' ? action(state) : action;
 }
 
+// Mounts a state or reducer hook with the queue of the attempt that suspended,
+// so a useCallback or compiler cache from that attempt still calls a dispatch
+// that updates this fiber. Updates dispatched while it was suspended are in
+// the queue, so they are processed as they would be on an update.
+function mountReusedQueue<S, A>(
+  hook: Hook,
+  saved: Hook,
+  reducer: (S, A) => S,
+): [S, Dispatch<A>] {
+  const queue: UpdateQueue<S, A> = saved.queue;
+  hook.memoizedState = saved.memoizedState;
+  hook.baseState = saved.baseState;
+  hook.baseQueue = saved.baseQueue;
+  hook.queue = queue;
+  queue.fiber = currentlyRenderingFiber;
+  queue.lastRenderedState = saved.memoizedState;
+  // There is no current hook, so this hook stands in for it.
+  return updateReducerImpl(hook, hook, reducer);
+}
+
 function mountReducer<S, I, A>(
   reducer: (S, A) => S,
   initialArg: I,
@@ -1606,16 +1650,7 @@ function mountReducer<S, I, A>(
     reusableHook !== null &&
     reusableHook.queue !== null
   ) {
-    // Reuse the queue so a useCallback or compiler cache from that attempt
-    // still calls a dispatch that updates this fiber.
-    hook.memoizedState = hook.baseState = reusableHook.memoizedState;
-    hook.baseQueue = reusableHook.baseQueue;
-    const queue: UpdateQueue<S, A> = reusableHook.queue;
-    hook.queue = queue;
-    queue.lastRenderedReducer = reducer;
-    queue.lastRenderedState = hook.memoizedState;
-    queue.fiber = currentlyRenderingFiber;
-    return [hook.memoizedState, queue.dispatch as any];
+    return mountReusedQueue(hook, reusableHook, reducer);
   }
   let initialState;
   if (init !== undefined) {
@@ -1645,9 +1680,6 @@ function mountReducer<S, I, A>(
     currentlyRenderingFiber,
     queue,
   ) as any);
-  if (enableSuspendedMemoReuse) {
-    queue.fiber = currentlyRenderingFiber;
-  }
   return [hook.memoizedState, dispatch];
 }
 
@@ -1675,9 +1707,6 @@ function updateReducerImpl<S, A>(
   }
 
   queue.lastRenderedReducer = reducer;
-  if (enableSuspendedMemoReuse) {
-    queue.fiber = currentlyRenderingFiber;
-  }
 
   // The last rebase update that is NOT part of the base state.
   let baseQueue = hook.baseQueue;
@@ -2304,15 +2333,7 @@ function mountState<S>(
     nextReusableHook.queue !== null
   ) {
     const hook = mountWorkInProgressHook();
-    const saved = reusableHook as any as Hook;
-    hook.memoizedState = hook.baseState = saved.memoizedState;
-    hook.baseQueue = saved.baseQueue;
-    const queue: UpdateQueue<S, BasicStateAction<S>> = saved.queue;
-    hook.queue = queue;
-    queue.lastRenderedReducer = basicStateReducer;
-    queue.lastRenderedState = hook.memoizedState;
-    queue.fiber = currentlyRenderingFiber;
-    return [hook.memoizedState, queue.dispatch as any];
+    return mountReusedQueue(hook, reusableHook as any, basicStateReducer);
   }
   const hook = mountStateImpl(initialState);
   const queue = hook.queue;
@@ -2322,9 +2343,6 @@ function mountState<S>(
     queue,
   ) as any;
   queue.dispatch = dispatch;
-  if (enableSuspendedMemoReuse) {
-    queue.fiber = currentlyRenderingFiber;
-  }
   return [hook.memoizedState, dispatch];
 }
 

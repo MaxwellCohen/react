@@ -27,6 +27,7 @@ let StrictMode;
 let startTransition;
 let pendingTextRequests;
 let assertLog;
+let assertConsoleErrorDev;
 
 // When a component suspends, the hooks of that render (and of the function
 // components above it) are saved. The next render of the same component at the
@@ -55,6 +56,7 @@ describe('ReactSuspendedMemoReuse', () => {
 
     const InternalTestUtils = require('internal-test-utils');
     assertLog = InternalTestUtils.assertLog;
+    assertConsoleErrorDev = InternalTestUtils.assertConsoleErrorDev;
 
     pendingTextRequests = new Map();
   });
@@ -440,6 +442,69 @@ describe('ReactSuspendedMemoReuse', () => {
     await act(() => inc());
     assertLog(['A1']);
     expect(root).toMatchRenderedOutput('A1');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('applies a state update made by a reused setter while the mount is suspended', async () => {
+    let inc;
+    function App() {
+      const [count, setCount] = useState(0);
+      inc = useCallback(() => setCount(x => x + 1), []);
+      const promise = useMemo(() => getAsyncText('A'), []);
+      return <Text text={use(promise) + count} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<App />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+
+    await act(() => inc());
+    assertConsoleErrorDev([
+      "Can't perform a React state update on a component that hasn't mounted yet. " +
+        'This indicates that you have a side-effect in your render function that ' +
+        'asynchronously tries to update the component. Move this work to useEffect instead.\n' +
+        '    in App (at **)',
+    ]);
+
+    await act(() => resolveTextRequests('A'));
+    // The promise is reused and the update is applied in the same render.
+    assertLog(['A1']);
+    expect(root).toMatchRenderedOutput('A1');
+
+    // The update is applied once.
+    await act(() => inc());
+    assertLog(['A2']);
+    expect(root).toMatchRenderedOutput('A2');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('applies a state update made when the memoized promise resolves', async () => {
+    function App() {
+      const [status, setStatus] = useState('pending');
+      const promise = useMemo(
+        () =>
+          getAsyncText('A').then(text => {
+            setStatus('done');
+            return text;
+          }),
+        [],
+      );
+      return <Text text={use(promise) + ':' + status} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<App />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+
+    await act(() => resolveTextRequests('A'));
+    assertConsoleErrorDev([
+      "Can't perform a React state update on a component that hasn't mounted yet. " +
+        'This indicates that you have a side-effect in your render function that ' +
+        'asynchronously tries to update the component. Move this work to useEffect instead.\n' +
+        '    in App (at **)',
+    ]);
+    assertLog(['A:done']);
+    expect(root).toMatchRenderedOutput('A:done');
   });
 
   // @gate enableSuspendedMemoReuse
@@ -954,7 +1019,7 @@ describe('ReactSuspendedMemoReuse', () => {
   it('compiled: a memoized setter still works after an update that suspended commits', async () => {
     // React Compiler output for:
     //   const [count, setCount] = useState(0);
-    //   const inc = () => setCount(c => c + 1);
+    //   const inc = () => setCount(x => x + 1);
     //   const promise = useMemo(() => getAsyncText(text), [text]);
     //   return <Text text={use(promise) + count} onClick={inc} />;
     let inc;
@@ -964,7 +1029,7 @@ describe('ReactSuspendedMemoReuse', () => {
       const [count, setCount] = useState(0);
       let t1;
       if ($[0] === Symbol.for('react.memo_cache_sentinel')) {
-        t1 = () => setCount(c => c + 1);
+        t1 = () => setCount(x => x + 1);
         $[0] = t1;
       } else {
         t1 = $[0];
