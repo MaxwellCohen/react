@@ -140,6 +140,10 @@ export const enableCPUSuspense = __EXPERIMENTAL__;
 // Test this at Meta before enabling.
 export const enableNoCloningMemoCache: boolean = false;
 
+// Reuse useMemo values and React Compiler memo caches of a mount that suspended
+// into a Suspense fallback.
+export const enableSuspendedMemoReuse: boolean = __EXPERIMENTAL__;
+
 // Test in www before enabling in open source.
 // Enables DOM-server to stream its instruction set as data-attributes
 // (handled with an MutationObserver) instead of inline-scripts

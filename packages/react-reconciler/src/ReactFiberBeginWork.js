@@ -116,6 +116,7 @@ import {
   enableLegacyHidden,
   enableCPUSuspense,
   enableViewTransition,
+  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import shallowEqual from 'shared/shallowEqual';
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
@@ -2359,6 +2360,7 @@ function updateSuspenseComponent(
     if (showFallback) {
       pushFallbackTreeSuspenseHandler(workInProgress);
 
+      const suspended = enableSuspendedMemoReuse ? workInProgress.child : null;
       mountSuspenseFallbackChildren(
         workInProgress,
         nextPrimaryChildren,
@@ -2366,6 +2368,11 @@ function updateSuspenseComponent(
         renderLanes,
       );
       const primaryChildFragment: Fiber = workInProgress.child as any;
+      if (enableSuspendedMemoReuse && suspended !== null) {
+        // Keep the instance of the primary tree this one replaces. It has the
+        // mounts that suspended. Nothing else is on it before it commits.
+        primaryChildFragment.stateNode = suspended.stateNode;
+      }
       primaryChildFragment.memoizedState =
         mountSuspenseOffscreenState(renderLanes);
       primaryChildFragment.childLanes = getRemainingWorkInPrimaryTree(

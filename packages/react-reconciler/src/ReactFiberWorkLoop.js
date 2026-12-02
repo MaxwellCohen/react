@@ -58,6 +58,7 @@ import {
   enableViewTransition,
   enableGestureTransition,
   enableDefaultTransitionIndicator,
+  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import {resetOwnerStackLimit} from 'shared/ReactOwnerStackReset';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
@@ -262,6 +263,7 @@ import {resetContextDependencies} from './ReactFiberNewContext';
 import {
   resetHooksAfterThrow,
   resetHooksOnUnwind,
+  reuseSuspendedMount,
   ContextOnlyDispatcher,
 } from './ReactFiberHooks';
 import {DefaultAsyncDispatcher} from './ReactFiberAsyncDispatcher';
@@ -447,6 +449,8 @@ const SuspendedOnAction: SuspendedReason = 9;
 // immediately instead of unwinding the stack.
 let workInProgressSuspendedReason: SuspendedReason = NotSuspended;
 let workInProgressThrownValue: mixed = null;
+// The sibling that was completed right before the fiber we're working on.
+let workInProgressPrevSibling: Fiber | null = null;
 
 // Tracks whether any siblings were skipped during the unwind phase after
 // something suspends. Used to determine whether to schedule another render
@@ -3033,6 +3037,12 @@ function performUnitOfWork(unitOfWork: Fiber): void {
   // nothing should rely on this, but relying on it here means that we don't
   // need an additional field on the work in progress.
   const current = unitOfWork.alternate;
+  if (enableSuspendedMemoReuse && current === null) {
+    unitOfWork = workInProgress = reuseSuspendedMount(
+      unitOfWork,
+      workInProgressPrevSibling,
+    );
+  }
 
   let next;
   if (enableProfilerTimer && (unitOfWork.mode & ProfileMode) !== NoMode) {
@@ -3365,6 +3375,9 @@ function completeUnitOfWork(unitOfWork: Fiber): void {
     if (siblingFiber !== null) {
       // If there is more work to do in this returnFiber, do that next.
       workInProgress = siblingFiber;
+      if (enableSuspendedMemoReuse) {
+        workInProgressPrevSibling = completedWork;
+      }
       return;
     }
     // Otherwise, return to the parent
@@ -3442,6 +3455,9 @@ function unwindUnitOfWork(unitOfWork: Fiber, skipSiblings: boolean): void {
       if (siblingFiber !== null) {
         // This branch will return us to the normal work loop.
         workInProgress = siblingFiber;
+        if (enableSuspendedMemoReuse) {
+          workInProgressPrevSibling = incompleteWork;
+        }
         return;
       }
     }

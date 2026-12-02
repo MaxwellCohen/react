@@ -12,7 +12,10 @@ import type {Fiber} from './ReactInternalTypes';
 import type {StackCursor} from './ReactFiberStack';
 import type {SuspenseState} from './ReactFiberSuspenseComponent';
 
-import {enableSuspenseAvoidThisFallback} from 'shared/ReactFeatureFlags';
+import {
+  enableSuspenseAvoidThisFallback,
+  enableSuspendedMemoReuse,
+} from 'shared/ReactFeatureFlags';
 import {createCursor, push, pop} from './ReactFiberStack';
 import {isCurrentTreeHidden} from './ReactFiberHiddenContext';
 import {OffscreenComponent} from './ReactWorkTags';
@@ -44,6 +47,18 @@ export function pushPrimaryTreeSuspenseHandler(handler: Fiber): void {
   // TODO: Pass as argument
   const current = handler.alternate;
   const props: SuspenseProps = handler.pendingProps;
+
+  if (
+    enableSuspendedMemoReuse &&
+    current !== null &&
+    current.memoizedState === null &&
+    current.child !== null &&
+    current.child.stateNode !== null
+  ) {
+    // The content is on screen. Mounts that an earlier render saved here were
+    // thrown away with that render, so they must not be reused.
+    current.child.stateNode._suspendedMounts = null;
+  }
 
   // Shallow Suspense context fields, like ForceSuspenseFallback, should only be
   // propagated a single level. For example, when ForceSuspenseFallback is set,

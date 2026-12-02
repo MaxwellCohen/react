@@ -40,6 +40,7 @@ import {
   enableTransitionTracing,
   enableLegacyCache,
   enableNoCloningMemoCache,
+  enableSuspendedMemoReuse,
   enableViewTransition,
   enableGestureTransition,
 } from 'shared/ReactFeatureFlags';
@@ -65,6 +66,7 @@ import {
   isTransitionLane,
   markRootEntangled,
   includesSomeLane,
+  includesOnlyTransitions,
   isGestureRender,
   GestureLane,
   UpdateLanes,
@@ -74,7 +76,20 @@ import {
   higherEventPriority,
 } from './ReactEventPriorities';
 import {readContext, checkIfContextChanged} from './ReactFiberNewContext';
-import {HostRoot, CacheComponent, HostComponent} from './ReactWorkTags';
+import {
+  HostRoot,
+  CacheComponent,
+  HostComponent,
+  FunctionComponent,
+  ForwardRef,
+  SimpleMemoComponent,
+  SuspenseComponent,
+  SuspenseListComponent,
+  OffscreenComponent,
+} from './ReactWorkTags';
+import type {OffscreenInstance} from './ReactFiberOffscreenComponent';
+import {getSuspenseHandler} from './ReactFiberSuspenseContext';
+import {StaticMask, MountLayoutDev, MountPassiveDev} from './ReactFiberFlags';
 import {
   LayoutStatic as LayoutStaticEffect,
   Passive as PassiveEffect,
@@ -309,6 +324,10 @@ function mountHookTypesDev(): void {
     if (hookTypesDev === null) {
       hookTypesDev = [hookName];
     } else {
+      if (enableSuspendedMemoReuse && isRenderingSuspendedMount) {
+        // Drop what an earlier attempt recorded after the hooks it reused.
+        hookTypesDev.length = ++hookTypesUpdateIndexDev;
+      }
       hookTypesDev.push(hookName);
     }
   }
@@ -320,6 +339,16 @@ function updateHookTypesDev(): void {
 
     if (hookTypesDev !== null) {
       hookTypesUpdateIndexDev++;
+      if (
+        enableSuspendedMemoReuse &&
+        isRenderingSuspendedMount &&
+        hookTypesUpdateIndexDev >= hookTypesDev.length
+      ) {
+        // It did not get to the `use` that suspended it. If this hook has
+        // state, it mounts again from scratch.
+        hookTypesDev.push(hookName);
+        return;
+      }
       if (hookTypesDev[hookTypesUpdateIndexDev] !== hookName) {
         warnOnHookMismatchInDev(hookName);
       }
@@ -507,11 +536,24 @@ export function renderWithHooks<Props, SecondArg>(
   renderLanes = nextRenderLanes;
   currentlyRenderingFiber = workInProgress;
 
+  if (enableSuspendedMemoReuse && current === null) {
+    dropIncompleteHook(workInProgress);
+  }
+  // Only a mount that suspended before has hooks or a memo cache at this point.
+  // It is mounting again as the same fiber, and continues from what it has.
+  const isSuspendedMount =
+    enableSuspendedMemoReuse &&
+    current === null &&
+    (workInProgress.memoizedState !== null ||
+      workInProgress.updateQueue !== null);
+
   if (__DEV__) {
     hookTypesDev =
       current !== null
         ? (current._debugHookTypes as any as Array<HookType>)
-        : null;
+        : isSuspendedMount
+          ? (workInProgress._debugHookTypes as any)
+          : null;
     hookTypesUpdateIndexDev = -1;
     // Used for hot reloading:
     ignorePreviousDependencies =
@@ -520,8 +562,10 @@ export function renderWithHooks<Props, SecondArg>(
     warnIfAsyncClientComponent(Component);
   }
 
-  workInProgress.memoizedState = null;
-  workInProgress.updateQueue = null;
+  if (!isSuspendedMount) {
+    workInProgress.memoizedState = null;
+    workInProgress.updateQueue = null;
+  }
   workInProgress.lanes = NoLanes;
 
   // The following should have already been reset
@@ -590,9 +634,19 @@ export function renderWithHooks<Props, SecondArg>(
     __DEV__ && (workInProgress.mode & StrictLegacyMode) !== NoMode;
 
   shouldDoubleInvokeUserFnsInHooksDEV = shouldDoubleRenderDEV;
-  let children = __DEV__
-    ? callComponentInDEV(Component, props, secondArg)
-    : Component(props, secondArg);
+  let children;
+  if (isSuspendedMount) {
+    children = renderSuspendedMountAgain(
+      workInProgress,
+      Component,
+      props,
+      secondArg,
+    );
+  } else {
+    children = __DEV__
+      ? callComponentInDEV(Component, props, secondArg)
+      : Component(props, secondArg);
+  }
   shouldDoubleInvokeUserFnsInHooksDEV = false;
 
   // Check if there was a render phase update
@@ -776,6 +830,53 @@ export function replaySuspendedComponentWithHooks<Props, SecondArg>(
   return children;
 }
 
+// Thrown when a mount that suspended before renders a hook that it did not
+// render then, without resuming from a `use` first.
+const SuspendedMountRanOutOfHooks: mixed = {};
+let isRenderingSuspendedMount: boolean = false;
+
+// Renders a mount that suspended before, the way a component is replayed when
+// its data resolves: hooks that it already has are reused, with their state,
+// their memoized values and the functions that are bound to this fiber, and
+// `use` switches to mounting the rest.
+function renderSuspendedMountAgain<Props, SecondArg>(
+  workInProgress: Fiber,
+  Component: (p: Props, arg: SecondArg) => any,
+  props: Props,
+  secondArg: SecondArg,
+): any {
+  isRenderingSuspendedMount = true;
+  try {
+    return renderWithHooksAgain(workInProgress, Component, props, secondArg);
+  } catch (x) {
+    if (x !== SuspendedMountRanOutOfHooks) {
+      throw x;
+    }
+    // It did not get to the `use` that suspended it. Mount it from scratch.
+    workInProgress.memoizedState = null;
+    workInProgress.updateQueue = null;
+    currentHook = null;
+    workInProgressHook = null;
+    didScheduleRenderPhaseUpdateDuringThisPass = false;
+    localIdCounter = 0;
+    thenableIndexCounter = 0;
+    thenableState = null;
+    if (__DEV__) {
+      hookTypesDev = null;
+      hookTypesUpdateIndexDev = -1;
+    }
+    isRenderingSuspendedMount = false;
+    ReactSharedInternals.H = __DEV__
+      ? HooksDispatcherOnMountInDEV
+      : HooksDispatcherOnMount;
+    return __DEV__
+      ? callComponentInDEV(Component, props, secondArg)
+      : Component(props, secondArg);
+  } finally {
+    isRenderingSuspendedMount = false;
+  }
+}
+
 function renderWithHooksAgain<Props, SecondArg>(
   workInProgress: Fiber,
   Component: (p: Props, arg: SecondArg) => any,
@@ -928,6 +1029,196 @@ export function resetHooksAfterThrow(): void {
   ReactSharedInternals.H = ContextOnlyDispatcher;
 }
 
+// Mounts that suspend below a Suspense boundary are saved on the instance of
+// its content, which is released when the content commits. Returns null if
+// this render must not save or reuse them.
+function getSuspendedMountsHolder(boundary: Fiber): OffscreenInstance | null {
+  const offscreen = boundary.tag === SuspenseComponent ? boundary.child : null;
+  const current = boundary.alternate;
+  return offscreen !== null &&
+    offscreen.tag === OffscreenComponent &&
+    // A Transition that renders content behind a fallback may never commit.
+    // What it does to a mount must not show up in a render that does.
+    (current === null ||
+      current.memoizedState === null ||
+      !includesOnlyTransitions(getWorkInProgressRootRenderLanes()))
+    ? offscreen.stateNode
+    : null;
+}
+
+// Mounts are grouped by the indices of the fibers between them and the
+// boundary, so that finding one does not get slower as more are saved.
+function getPositionHash(fiber: Fiber, boundary: Fiber): number {
+  let hash = 0;
+  let f: Fiber | null = fiber;
+  for (
+    ;
+    f !== null && f !== boundary && f.alternate !== boundary;
+    f = f.return
+  ) {
+    hash = (hash * 31 + f.index) | 0;
+  }
+  return hash;
+}
+
+// A mount that threw inside of a hook, such as in the function passed to
+// useMemo, is left with a hook that has no value. It is the last one.
+function dropIncompleteHook(fiber: Fiber): void {
+  let prev: Hook | null = null;
+  let hook: Hook | null = fiber.memoizedState;
+  while (hook !== null && hook.next !== null) {
+    prev = hook;
+    hook = hook.next;
+  }
+  if (hook !== null && hook.memoizedState === null && hook.queue === null) {
+    if (prev === null) {
+      fiber.memoizedState = null;
+    } else {
+      prev.next = null;
+    }
+    if (__DEV__ && fiber._debugHookTypes != null) {
+      fiber._debugHookTypes = fiber._debugHookTypes.slice(0, -1);
+    }
+  }
+}
+
+// When a mount suspends, save the function components that were mounting
+// below the boundary, so that each one can mount again as the same fiber.
+export function saveSuspendedMounts(boundary: Fiber, sourceFiber: Fiber): void {
+  const holder = getSuspendedMountsHolder(boundary);
+  if (holder === null) {
+    return;
+  }
+  const mounts =
+    holder._suspendedMounts || (holder._suspendedMounts = new Map());
+  let f: Fiber | null = sourceFiber;
+  for (; f !== null && f !== boundary; f = f.return) {
+    if (
+      f.alternate === null &&
+      (f.tag === FunctionComponent ||
+        f.tag === ForwardRef ||
+        f.tag === SimpleMemoComponent)
+    ) {
+      // Replaces what an earlier attempt saved for this position.
+      const hash = getPositionHash(f, boundary);
+      let bucket = mounts.get(hash);
+      if (bucket === undefined) {
+        mounts.set(hash, (bucket = []));
+      }
+      bucket[findSuspendedMount(bucket, f)] = f;
+    }
+  }
+}
+
+// The index of the mount saved for this position, or the length if none.
+function findSuspendedMount(mounts: Array<Fiber>, fiber: Fiber): number {
+  let i = 0;
+  while (
+    i < mounts.length &&
+    // The tag of a fiber that has not rendered yet may not be resolved.
+    (mounts[i].elementType !== fiber.elementType ||
+      mounts[i].key !== fiber.key ||
+      mounts[i].index !== fiber.index ||
+      !isSamePosition(mounts[i].return as any, fiber.return as any))
+  ) {
+    i++;
+  }
+  return i;
+}
+
+// Whether two fibers that were never committed are at the same position: the
+// same tag, type, key and index, up to an ancestor that both renders share.
+function isSamePosition(a: Fiber, b: Fiber): boolean {
+  while (a !== b && a.alternate !== b) {
+    if (
+      a.tag !== b.tag ||
+      a.elementType !== b.elementType ||
+      a.key !== b.key ||
+      a.index !== b.index ||
+      a.return === null ||
+      b.return === null
+    ) {
+      return false;
+    }
+    a = a.return;
+    b = b.return;
+  }
+  return true;
+}
+
+// A fiber that is about to mount. If a mount at this position suspended and
+// the fallback of its boundary is on screen, mount that fiber again in its
+// place. Its state, its memoized values, and the state setters and refs that
+// those close over, are then still the ones of the component that commits.
+export function reuseSuspendedMount(
+  fiber: Fiber,
+  // The sibling that the work loop just completed, if any.
+  prevSibling: Fiber | null,
+): Fiber {
+  const boundary = getSuspenseHandler();
+  const parent = fiber.return;
+  const type = fiber.elementType;
+  const holder =
+    boundary !== null &&
+    boundary.alternate !== null &&
+    boundary.alternate.memoizedState !== null &&
+    (typeof type === 'function' || (typeof type === 'object' && type !== null))
+      ? getSuspendedMountsHolder(boundary)
+      : null;
+  const mounts = holder !== null ? holder._suspendedMounts : null;
+  if (mounts == null || boundary === null || parent === null) {
+    return fiber;
+  }
+  const bucket = mounts.get(getPositionHash(fiber, boundary));
+  const suspended =
+    bucket !== undefined
+      ? bucket[findSuspendedMount(bucket, fiber)]
+      : undefined;
+  // A SuspenseList keeps its own pointers to its rows.
+  if (suspended === undefined || parent.tag === SuspenseListComponent) {
+    return fiber;
+  }
+  let prev = parent.child;
+  if (prev === fiber) {
+    parent.child = suspended;
+  } else {
+    if (prevSibling !== null && prevSibling.sibling === fiber) {
+      prev = prevSibling;
+    }
+    while (prev !== null && prev.sibling !== fiber) {
+      prev = prev.sibling;
+    }
+    if (prev === null) {
+      return fiber;
+    }
+    prev.sibling = suspended;
+  }
+  suspended.return = parent;
+  suspended.sibling = fiber.sibling;
+  suspended.child = null;
+  suspended.pendingProps = fiber.pendingProps;
+  suspended.ref = fiber.ref;
+  // Static flags are not set again when its hooks are reused.
+  suspended.flags =
+    fiber.flags |
+    (suspended.flags & (StaticMask | MountLayoutDev | MountPassiveDev));
+  suspended.subtreeFlags = fiber.subtreeFlags;
+  suspended.deletions = null;
+  suspended.lanes = fiber.lanes;
+  suspended.childLanes = fiber.childLanes;
+  suspended.dependencies = null;
+  suspended.actualDuration = fiber.actualDuration;
+  suspended.actualStartTime = fiber.actualStartTime;
+  suspended.selfBaseDuration = fiber.selfBaseDuration;
+  suspended.treeBaseDuration = fiber.treeBaseDuration;
+  if (__DEV__) {
+    suspended._debugOwner = fiber._debugOwner;
+    suspended._debugStack = fiber._debugStack;
+    suspended._debugTask = fiber._debugTask;
+  }
+  return suspended;
+}
+
 export function resetHooksOnUnwind(workInProgress: Fiber): void {
   if (didScheduleRenderPhaseUpdate) {
     // There were render phase updates. These are only valid for this render
@@ -956,6 +1247,14 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   workInProgressHook = null;
 
   if (__DEV__) {
+    if (
+      enableSuspendedMemoReuse &&
+      workInProgress.alternate === null &&
+      hookTypesDev !== null
+    ) {
+      // If this fiber mounts again, it checks the order of its hooks.
+      workInProgress._debugHookTypes = hookTypesDev;
+    }
     hookTypesDev = null;
     hookTypesUpdateIndexDev = -1;
 
@@ -1025,6 +1324,9 @@ function updateWorkInProgressHook(): Hook {
     if (nextCurrentHook === null) {
       const currentFiber = currentlyRenderingFiber.alternate;
       if (currentFiber === null) {
+        if (enableSuspendedMemoReuse && isRenderingSuspendedMount) {
+          throw SuspendedMountRanOutOfHooks;
+        }
         // This is the initial render. This branch is reached when the component
         // suspends, resumes, then renders an additional hook.
         // Should never be reached because we should switch to the mount dispatcher first.
