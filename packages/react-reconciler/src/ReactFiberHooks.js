@@ -40,6 +40,7 @@ import {
   enableTransitionTracing,
   enableLegacyCache,
   enableNoCloningMemoCache,
+  enableSuspendedMountHookReuse,
   enableViewTransition,
   enableGestureTransition,
 } from 'shared/ReactFeatureFlags';
@@ -520,9 +521,30 @@ export function renderWithHooks<Props, SecondArg>(
     warnIfAsyncClientComponent(Component);
   }
 
+  workInProgress.lanes = NoLanes;
+
+  // A never-committed mount that suspended still has its hooks on the fiber
+  // after unwind. Do not clear them; replay like the in-place suspense path.
+  if (
+    enableSuspendedMountHookReuse &&
+    current === null &&
+    workInProgress.memoizedState !== null
+  ) {
+    if (__DEV__) {
+      hookTypesDev =
+        (workInProgress._debugHookTypes: ?Array<HookType>) || hookTypesDev;
+    }
+    return replaySuspendedComponentWithHooks(
+      current,
+      workInProgress,
+      Component,
+      props,
+      secondArg,
+    );
+  }
+
   workInProgress.memoizedState = null;
   workInProgress.updateQueue = null;
-  workInProgress.lanes = NoLanes;
 
   // The following should have already been reset
   // currentHook = null;
@@ -764,8 +786,19 @@ export function replaySuspendedComponentWithHooks<Props, SecondArg>(
   // it needs to work for both this case (suspense replay) as well as for double
   // renders in dev and setState-in-render. However, for the suspense replay case
   // we need to reset the updateQueue to correctly handle unmount effects, so we
-  // clear the queue here
+  // clear the queue here. Keep the compiler memo cache when reusing a suspended
+  // mount's hooks so compiled output does not recompute.
+  let memoCache = null;
+  if (enableSuspendedMountHookReuse && workInProgress.updateQueue != null) {
+    memoCache = (workInProgress.updateQueue: any).memoCache;
+  }
   workInProgress.updateQueue = null;
+  if (memoCache != null) {
+    memoCache.index = 0;
+    const updateQueue = createFunctionComponentUpdateQueue();
+    updateQueue.memoCache = memoCache;
+    workInProgress.updateQueue = updateQueue as any;
+  }
   const children = renderWithHooksAgain(
     workInProgress,
     Component,

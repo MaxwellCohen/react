@@ -115,6 +115,7 @@ import {
   enableTransitionTracing,
   enableLegacyHidden,
   enableCPUSuspense,
+  enableSuspendedMountHookReuse,
   enableViewTransition,
 } from 'shared/ReactFeatureFlags';
 import shallowEqual from 'shared/shallowEqual';
@@ -2359,12 +2360,31 @@ function updateSuspenseComponent(
     if (showFallback) {
       pushFallbackTreeSuspenseHandler(workInProgress);
 
+      // Capture the incomplete primary from the first pass before
+      // mountSuspenseFallbackChildren replaces workInProgress.child.
+      const previousPrimaryFragment: Fiber | null = workInProgress.child;
       mountSuspenseFallbackChildren(
         workInProgress,
         nextPrimaryChildren,
         nextFallbackChildren,
         renderLanes,
       );
+      if (
+        enableSuspendedMountHookReuse &&
+        previousPrimaryFragment !== null &&
+        previousPrimaryFragment.tag === OffscreenComponent &&
+        previousPrimaryFragment.child !== null
+      ) {
+        // Move the suspended child fibers onto the new hidden Offscreen so
+        // their hooks survive. The Offscreen fiber itself is a fresh mount.
+        const primaryChildFragment: Fiber = workInProgress.child as any;
+        primaryChildFragment.child = previousPrimaryFragment.child;
+        let child: Fiber | null = primaryChildFragment.child;
+        while (child !== null) {
+          child.return = primaryChildFragment;
+          child = child.sibling;
+        }
+      }
       const primaryChildFragment: Fiber = workInProgress.child as any;
       primaryChildFragment.memoizedState =
         mountSuspenseOffscreenState(renderLanes);

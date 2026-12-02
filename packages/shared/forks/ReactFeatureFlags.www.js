@@ -22,6 +22,7 @@ export const {
   enableInfiniteRenderLoopDetectionForceThrow,
   enableConditionalUseWarning,
   enableNoCloningMemoCache,
+  enableSuspendedMountHookReuse,
   enableObjectFiber,
   enableRetryLaneExpiration,
   enableTransitionTracing,

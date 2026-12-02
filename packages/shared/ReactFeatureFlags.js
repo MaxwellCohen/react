@@ -140,6 +140,12 @@ export const enableCPUSuspense = __EXPERIMENTAL__;
 // Test this at Meta before enabling.
 export const enableNoCloningMemoCache: boolean = false;
 
+// When a never-committed mount suspends, keep its hooks on the fiber and
+// replay them on retry instead of clearing memoizedState and remounting.
+// Off by default: enabling changes Suspense pre-warming (sibling/primary
+// remounts) and needs follow-up before it can ride with __EXPERIMENTAL__.
+export const enableSuspendedMountHookReuse = false;
+
 // Test in www before enabling in open source.
 // Enables DOM-server to stream its instruction set as data-attributes
 // (handled with an MutationObserver) instead of inline-scripts
