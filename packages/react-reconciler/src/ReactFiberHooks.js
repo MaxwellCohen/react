@@ -88,6 +88,7 @@ import {
   OffscreenComponent,
 } from './ReactWorkTags';
 import type {OffscreenInstance} from './ReactFiberOffscreenComponent';
+import type {SuspenseState} from './ReactFiberSuspenseComponent';
 import {
   getSuspenseHandler,
   getShellBoundary,
@@ -1074,7 +1075,7 @@ export function saveSuspendedRenders(
 // one, another render still has values to reuse, unless only the same render
 // will do.
 function findSuspendedRender(
-  holder: OffscreenInstance | FiberRoot,
+  holder: OffscreenInstance | FiberRoot | SuspenseState,
   root: FiberRoot,
   fiber: Fiber,
   lanes: Lanes,
@@ -1179,15 +1180,23 @@ function getPositionHash(fiber: Fiber): number {
 // boundary's hidden content, which is released when the content commits.
 // Everywhere else it is the root, because the render in progress may never
 // commit, and that is released when the lanes of that render commit.
+// A boundary that is hydrating keeps them on its SuspenseState, which carries
+// over every attempt to hydrate it and is dropped when it hydrates.
 function getSuspendedRendersHolder(
   root: FiberRoot,
-): OffscreenInstance | FiberRoot {
+): OffscreenInstance | FiberRoot | SuspenseState {
   const boundary = getFallbackBoundary();
-  return boundary === null ? root : (boundary.child as any).stateNode;
+  if (boundary === null) {
+    return root;
+  }
+  const state: SuspenseState | null = boundary.memoizedState;
+  return state !== null && state.dehydrated !== null
+    ? state
+    : (boundary.child as any).stateNode;
 }
 
-// The nearest boundary whose fallback is on screen, or the outermost one if
-// the nearest is new. A new boundary is thrown away with the rest of its
+// The nearest boundary whose fallback is on screen or that is hydrating, or
+// the outermost one if the nearest is new. A new boundary is thrown away with the rest of its
 // parent's content when the parent suspends again.
 function getFallbackBoundary(): Fiber | null {
   let boundary = getSuspenseHandler();
@@ -1195,6 +1204,12 @@ function getFallbackBoundary(): Fiber | null {
     if (boundary !== null && boundary.tag === SuspenseComponent) {
       const current = boundary.alternate;
       const offscreen = boundary.child;
+      const state: SuspenseState | null = boundary.memoizedState;
+      if (state !== null && state.dehydrated !== null) {
+        // Hydrating. After falling back to client rendering, memoizedState is
+        // null and this boundary is treated as new.
+        return boundary;
+      }
       if (
         current !== null &&
         current.memoizedState !== null &&

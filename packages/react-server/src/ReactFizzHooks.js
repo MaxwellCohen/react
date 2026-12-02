@@ -50,6 +50,7 @@ import {checkAttributeStringCoercion} from 'shared/CheckStringCoercion';
 import {getFormState} from './ReactFizzServer';
 
 import noop from 'shared/noop';
+import {enableSuspendedMemoReuse} from 'shared/ReactFeatureFlags';
 
 type BasicStateAction<S> = (S => S) | S;
 type Dispatch<A> = A => void;
@@ -92,6 +93,22 @@ let actionStateMatchingIndex: number = -1;
 // Counts the number of use(thenable) calls in this component
 let thenableIndexCounter: number = 0;
 let thenableState: ThenableState | null = null;
+
+// When a component suspends, its hooks and compiler memo caches are kept next
+// to the thenable state that the task is retried with. The retry then starts
+// from them, so useMemo, useRef and useState do not run their initializers
+// again and a promise that was created in render is the same one.
+type SuspendedHooks = {
+  componentIdentity: Object,
+  firstHook: Hook | null,
+  memoCaches: Array<Array<mixed>> | null,
+};
+let memoCaches: Array<Array<mixed>> | null = null;
+let memoCacheIndex: number = 0;
+// What the component that threw last had, until a thenable state takes it.
+let suspendedHooks: SuspendedHooks | null = null;
+const suspendedHooksByThenableState: WeakMap<any, SuspendedHooks> | null =
+  enableSuspendedMemoReuse ? new WeakMap() : null;
 
 const browserReasonInitializationFallback =
   'The reason for browser-only rendering could not be determined because its ' +
@@ -297,6 +314,21 @@ export function prepareToUseHooks(
   actionStateMatchingIndex = -1;
   thenableIndexCounter = 0;
   thenableState = prevThenableState;
+
+  if (enableSuspendedMemoReuse) {
+    memoCacheIndex = 0;
+    if (prevThenableState !== null) {
+      const saved = (suspendedHooksByThenableState as any).get(
+        prevThenableState,
+      );
+      if (saved !== undefined) {
+        // Start as if this were a re-render of the component that suspended.
+        currentlyRenderingComponent = saved.componentIdentity;
+        firstWorkInProgressHook = saved.firstHook;
+        memoCaches = saved.memoCaches;
+      }
+    }
+  }
 }
 
 export function prepareToUseThenableState(
@@ -325,6 +357,7 @@ export function finishHooks(
     actionStateCounter = 0;
     actionStateMatchingIndex = -1;
     thenableIndexCounter = 0;
+    memoCacheIndex = 0;
     numberOfReRenders += 1;
 
     // Start over from the beginning of the list
@@ -333,13 +366,19 @@ export function finishHooks(
     children = Component(props, refOrContext);
   }
 
-  resetHooksState();
+  clearHooksState();
   return children;
 }
 
 export function getThenableStateAfterSuspending(): null | ThenableState {
   const state = thenableState;
   thenableState = null;
+  if (enableSuspendedMemoReuse) {
+    if (state !== null && suspendedHooks !== null) {
+      (suspendedHooksByThenableState as any).set(state, suspendedHooks);
+    }
+    suspendedHooks = null;
+  }
   return state;
 }
 
@@ -366,6 +405,22 @@ export function getActionStateMatchingIndex(): number {
 
 // Reset the internal hooks state if an error occurs while rendering a component
 export function resetHooksState(): void {
+  if (enableSuspendedMemoReuse) {
+    // The component may have suspended. Keep what it had until
+    // getThenableStateAfterSuspending is called.
+    suspendedHooks =
+      currentlyRenderingComponent !== null
+        ? {
+            componentIdentity: currentlyRenderingComponent,
+            firstHook: firstWorkInProgressHook,
+            memoCaches,
+          }
+        : null;
+  }
+  clearHooksState();
+}
+
+function clearHooksState(): void {
   if (__DEV__) {
     isInHookUserCodeInDev = false;
   }
@@ -379,6 +434,10 @@ export function resetHooksState(): void {
   numberOfReRenders = 0;
   renderPhaseUpdates = null;
   workInProgressHook = null;
+  if (enableSuspendedMemoReuse) {
+    memoCaches = null;
+    memoCacheIndex = 0;
+  }
 }
 
 function readContext<T>(context: ReactContext<T>): T {
@@ -866,6 +925,20 @@ function useCacheRefresh(): <T>(?() => T, ?T) => void {
 }
 
 function useMemoCache(size: number): Array<mixed> {
+  if (enableSuspendedMemoReuse && currentlyRenderingComponent !== null) {
+    // Hand out the caches of an earlier pass of this component, in call order.
+    const index = memoCacheIndex++;
+    const caches = memoCaches === null ? (memoCaches = []) : memoCaches;
+    const saved = caches[index];
+    if (saved !== undefined && saved.length === size) {
+      return saved;
+    }
+    return (caches[index] = createMemoCache(size));
+  }
+  return createMemoCache(size);
+}
+
+function createMemoCache(size: number): Array<mixed> {
   const data = new Array<any>(size);
   for (let i = 0; i < size; i++) {
     data[i] = REACT_MEMO_CACHE_SENTINEL;

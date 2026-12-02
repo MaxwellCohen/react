@@ -3039,7 +3039,11 @@ function updateDehydratedSuspenseComponent(
         renderLanes,
       );
       workInProgress.memoizedState = SUSPENDED_MARKER;
-      return bailoutOffscreenComponent(null, primaryChildFragment);
+      const next = bailoutOffscreenComponent(null, primaryChildFragment);
+      if (enableSuspendedMemoReuse) {
+        inheritSuspendedRenders(workInProgress, primaryChildFragment.stateNode);
+      }
+      return next;
     }
   }
 }
