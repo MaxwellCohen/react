@@ -13,7 +13,6 @@ import type {SpawnedCachePool} from './ReactFiberCacheComponent';
 import type {Transition} from 'react/src/ReactStartTransition';
 import type {TracingMarkerInstance} from './ReactFiberTracingMarkerComponent';
 import type {RetryQueue} from './ReactFiberSuspenseComponent';
-import type {SuspendedRender} from './ReactInternalTypes';
 
 type OffscreenMode = 'hidden' | 'unstable-defer-without-hiding' | 'visible';
 
@@ -59,5 +58,4 @@ export type OffscreenInstance = {
   _pendingMarkers: Set<TracingMarkerInstance> | null,
   _transitions: Set<Transition> | null,
   _retryCache: WeakSet<Wakeable> | Set<Wakeable> | null,
-  _suspendedRenders?: Map<number, Array<SuspendedRender>> | null,
 };

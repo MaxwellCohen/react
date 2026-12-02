@@ -116,7 +116,6 @@ import {
   enableLegacyHidden,
   enableCPUSuspense,
   enableViewTransition,
-  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import shallowEqual from 'shared/shallowEqual';
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
@@ -212,7 +211,6 @@ import {
 } from './ReactFiberNewContext';
 import {
   renderWithHooks,
-  inheritSuspendedRenders,
   checkDidRenderIdHook,
   bailoutHooks,
   replaySuspendedComponentWithHooks,
@@ -2396,11 +2394,7 @@ function updateSuspenseComponent(
         }
       }
 
-      const next = bailoutOffscreenComponent(null, primaryChildFragment);
-      if (enableSuspendedMemoReuse) {
-        inheritSuspendedRenders(primaryChildFragment.stateNode);
-      }
-      return next;
+      return bailoutOffscreenComponent(null, primaryChildFragment);
     } else if (enableCPUSuspense && nextProps.defer === true) {
       // This is a CPU-bound tree. Skip this tree and show a placeholder to
       // unblock the surrounding content. Then immediately retry after the
@@ -2521,9 +2515,6 @@ function updateSuspenseComponent(
         renderLanes,
       );
       workInProgress.memoizedState = SUSPENDED_MARKER;
-      if (enableSuspendedMemoReuse && prevState === null) {
-        inheritSuspendedRenders(primaryChildFragment.stateNode);
-      }
       return bailoutOffscreenComponent(current.child, primaryChildFragment);
     } else {
       if (

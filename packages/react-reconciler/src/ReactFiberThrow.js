@@ -35,11 +35,7 @@ import {
   ForceClientRender,
   ScheduleRetry,
 } from './ReactFiberFlags';
-import {
-  enableUpdaterTracking,
-  enableSuspendedMemoReuse,
-} from 'shared/ReactFeatureFlags';
-import {saveSuspendedRenders} from './ReactFiberHooks';
+import {enableUpdaterTracking} from 'shared/ReactFeatureFlags';
 import {createCapturedValueAtFiber} from './ReactCapturedValue';
 import {
   enqueueCapturedUpdate,
@@ -289,9 +285,6 @@ function throwException(
 
       // Mark the nearest Suspense boundary to switch to rendering a fallback.
       const suspenseBoundary = getSuspenseHandler();
-      if (enableSuspendedMemoReuse) {
-        saveSuspendedRenders(root, sourceFiber, rootRenderLanes);
-      }
       if (suspenseBoundary !== null) {
         switch (suspenseBoundary.tag) {
           case ActivityComponent:

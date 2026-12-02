@@ -57,7 +57,6 @@ import {
   enableComponentPerformanceTrack,
   enableViewTransition,
   enableDefaultTransitionIndicator,
-  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import {
   FunctionComponent,
@@ -2525,11 +2524,6 @@ function commitMutationEffectsOnFiber(
       }
 
       commitReconciliationEffects(finishedWork, lanes);
-
-      if (enableSuspendedMemoReuse && !isHidden) {
-        // The content committed, so the renders that suspended are done.
-        finishedWork.stateNode._suspendedRenders = null;
-      }
 
       if (flags & Visibility) {
         const offscreenInstance: OffscreenInstance = finishedWork.stateNode;
