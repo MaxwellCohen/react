@@ -75,6 +75,30 @@ describe('ReactSuspendedMountHookReuse', () => {
     return <Text text={use(promise)} />;
   }
 
+  // Shape of React Compiler output for AsyncText.
+  function CompiledAsyncText(t0) {
+    const $ = useMemoCache(4);
+    const {text} = t0;
+    let t1;
+    if ($[0] !== text) {
+      t1 = getAsyncText(text);
+      $[0] = text;
+      $[1] = t1;
+    } else {
+      t1 = $[1];
+    }
+    const asyncText = use(t1);
+    let t2;
+    if ($[2] !== asyncText) {
+      t2 = <Text text={asyncText} />;
+      $[2] = asyncText;
+      $[3] = t2;
+    } else {
+      t2 = $[3];
+    }
+    return t2;
+  }
+
   function boundary(children) {
     return (
       <Suspense fallback={<Text text="Loading..." />}>{children}</Suspense>
@@ -104,6 +128,90 @@ describe('ReactSuspendedMountHookReuse', () => {
 
     const root = ReactNoop.createRoot();
     await act(() => root.render(boundary(<App />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A0']);
+
+    await act(() => inc());
+    assertLog(['A1']);
+    expect(root).toMatchRenderedOutput('A1');
+  });
+
+  // @gate enableSuspendedMountHookReuse
+  it('compiled: reuses the memo cache when a mount suspends', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<CompiledAsyncText text="A" />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMountHookReuse
+  it('compiled: reuses a sentinel-guarded memo cache value when a mount suspends', async () => {
+    // React Compiler output for:
+    //   const promise = useMemo(() => getAsyncText('World'), []);
+    //   return <div>Hello {use(promise)}</div>;
+    function App() {
+      const $ = useMemoCache(3);
+      let t0;
+      if ($[0] === MemoCacheSentinel) {
+        t0 = getAsyncText('World');
+        $[0] = t0;
+      } else {
+        t0 = $[0];
+      }
+      const text = use(t0);
+      let t1;
+      if ($[1] !== text) {
+        t1 = <div>Hello {text}</div>;
+        $[1] = text;
+        $[2] = t1;
+      } else {
+        t1 = $[2];
+      }
+      return t1;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<App />)));
+    assertLog(['Async text requested [World]', 'Loading...']);
+    expect(root).toMatchRenderedOutput('Loading...');
+
+    await act(() => resolveTextRequests('World'));
+    assertLog([]);
+    expect(root).toMatchRenderedOutput(<div>Hello World</div>);
+  });
+
+  // @gate enableSuspendedMountHookReuse
+  it('compiled: a memoized setter still works after the suspended mount commits', async () => {
+    let inc;
+    function App(t0) {
+      const $ = useMemoCache(4);
+      const {text} = t0;
+      const [count, setCount] = useState(0);
+      let t1;
+      if ($[0] === MemoCacheSentinel) {
+        t1 = () => setCount(c => c + 1);
+        $[0] = t1;
+      } else {
+        t1 = $[0];
+      }
+      inc = t1;
+      let t2;
+      if ($[1] !== text) {
+        t2 = getAsyncText(text);
+        $[1] = text;
+        $[2] = t2;
+      } else {
+        t2 = $[2];
+      }
+      return <Text text={use(t2) + count} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<App text="A" />)));
     assertLog(['Async text requested [A]', 'Loading...']);
     await act(() => resolveTextRequests('A'));
     assertLog(['A0']);

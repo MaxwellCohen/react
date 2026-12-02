@@ -24,4 +24,4 @@ jobs:
           cache: yarn
       - run: yarn install --frozen-lockfile
       - run: yarn build react/index,react/jsx,react/compiler-runtime,react-dom/index,react-dom/client,scheduler --type=NODE -r=experimental
-      - run: npx pkg-pr-new publish ./build/oss-experimental/react ./build/oss-experimental/react-dom ./build/oss-experimental/scheduler
+      - run: npx pkg-pr-new publish ./build/oss-experimental/react ./build/oss-experimental/react-dom ./build/oss-experimental/scheduler --template ./fixtures/suspended-mount-hook-reuse
