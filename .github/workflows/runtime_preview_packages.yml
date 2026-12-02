@@ -23,5 +23,5 @@ jobs:
           node-version-file: '.nvmrc'
           cache: yarn
       - run: yarn install --frozen-lockfile
-      - run: yarn build react/index,react/jsx,react/compiler-runtime,react-dom/index,react-dom/client,scheduler --type=NODE -r=experimental
-      - run: npx pkg-pr-new publish ./build/oss-experimental/react ./build/oss-experimental/react-dom ./build/oss-experimental/scheduler
+      - run: yarn build react/,react-dom/,scheduler/,react-server-dom-webpack/ --type=NODE,ESM_PROD -r=experimental
+      - run: npx pkg-pr-new publish ./build/oss-experimental/react ./build/oss-experimental/react-dom ./build/oss-experimental/scheduler ./build/oss-experimental/react-server-dom-webpack
