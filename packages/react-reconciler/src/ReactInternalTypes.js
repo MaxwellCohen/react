@@ -86,7 +86,9 @@ export type SuspendedRender = {
   fiber: Fiber,
   lanes: Lanes,
   updateLanes: Lanes,
-  committedMemoCache: ?MemoCache,
+  // What was committed for the component when this render was saved.
+  committedProps: any,
+  committedState: any,
   props: any,
   firstContext: ContextDependency<mixed> | null,
   memoizedState: any,

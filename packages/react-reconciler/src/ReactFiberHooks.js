@@ -597,29 +597,50 @@ export function renderWithHooks<Props, SecondArg>(
     }
     if (suspended !== null) {
       nextReusableHook = suspended.memoizedState;
-      const memoCache = suspended.memoCache;
+      const savedMemoCache = suspended.memoCache;
       if (
-        memoCache !== null &&
-        // An update takes over the cache only if it is that same render
-        // again. Otherwise it may be going back to what is committed, and the
-        // cache that was cloned from the committed one has that.
+        savedMemoCache !== null &&
+        // An update takes over the cache only if it processes the same updates
+        // as the render that suspended. Another render (an urgent update next
+        // to a pending Transition) starts from the committed cache.
+        //
+        // Something else may have committed for this component since. That is
+        // fine: the compiler guards each slot with its own dependencies, so a
+        // slot that depends on what committed is computed again, and a slot
+        // with only the sentinel guard has no reactive input to go stale.
+        //
+        // The checks below only decide which cache has more to reuse, so they
+        // are about requests and not about correctness. The committed cache
+        // may have what this render goes back to, and the saved cache does not.
+        // They look at what committed when the render was saved, so that
+        // something committing since does not count as going back.
         (current === null ||
           (suspended.updateLanes === getUpdateLanes() &&
-            // Nothing has committed for this component since.
-            suspended.committedMemoCache ===
-              (current.updateQueue !== null
-                ? (current.updateQueue as any).memoCache
-                : null) &&
-            !hasPropGoneBack(suspended.props, current.memoizedProps, props) &&
+            !hasPropGoneBack(
+              suspended.props,
+              suspended.committedProps,
+              props,
+            ) &&
             !checkIfContextChanged({
               lanes: NoLanes,
               firstContext: suspended.firstContext,
             }) &&
-            hasSameState(suspended.memoizedState, current)))
+            hasSameState(
+              suspended.memoizedState,
+              suspended.committedState,
+              current,
+            )))
       ) {
         // Only the cache is shared with that render. The rest of the queue,
         // such as its effects, belongs to a fiber that was thrown away.
-        memoCache.index = 0;
+        // Copy the arrays like a render that clones the committed cache does,
+        // so what is saved never becomes the cache of a committed fiber.
+        const memoCache: MemoCache = {
+          data: enableNoCloningMemoCache
+            ? savedMemoCache.data
+            : savedMemoCache.data.map(array => array.slice()),
+          index: 0,
+        };
         const updateQueue = createFunctionComponentUpdateQueue();
         updateQueue.memoCache = memoCache;
         workInProgress.updateQueue = updateQueue as any;
@@ -1068,10 +1089,8 @@ export function saveSuspendedRenders(
         fiber: f,
         lanes,
         updateLanes: getUpdateLanes(),
-        committedMemoCache:
-          current !== null && current.updateQueue !== null
-            ? (current.updateQueue as any).memoCache
-            : null,
+        committedProps: current !== null ? current.memoizedProps : null,
+        committedState: current !== null ? current.memoizedState : null,
         props: f.pendingProps,
         firstContext:
           f.dependencies !== null ? f.dependencies.firstContext : null,
@@ -1202,12 +1221,19 @@ function hasPropGoneBack(
 
 // Whether the state of this component is still what the suspended render had:
 // no update has been added since, and no later render computed another state.
-function hasSameState(suspendedHook: Hook | null, current: Fiber): boolean {
+function hasSameState(
+  suspendedHook: Hook | null,
+  committedHook: Hook | null,
+  current: Fiber,
+): boolean {
   let hook: Hook | null = current.memoizedState;
   while (hook !== null && suspendedHook !== null) {
     const queue = hook.queue;
     if (
       queue !== null &&
+      // A state that something else committed since is not going back.
+      (committedHook === null ||
+        is(hook.memoizedState, committedHook.memoizedState)) &&
       queue.lastRenderedReducer != null &&
       (queue.pending !== null ||
         !is(queue.lastRenderedState, suspendedHook.memoizedState))
@@ -1216,6 +1242,7 @@ function hasSameState(suspendedHook: Hook | null, current: Fiber): boolean {
     }
     hook = hook.next;
     suspendedHook = suspendedHook.next;
+    committedHook = committedHook !== null ? committedHook.next : null;
   }
   return true;
 }

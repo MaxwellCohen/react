@@ -1528,6 +1528,128 @@ describe('ReactSuspendedMemoReuse', () => {
     return <Activity mode={mode}>{children}</Activity>;
   }
 
+  describe('compiled: a Transition renders again after an urgent commit', () => {
+    let setId;
+    let setTick;
+    let onClick;
+
+    // Shape of compiler output: the id slot is guarded by its dependency, the
+    // callback slot only by the sentinel (a setter is stable).
+    function App(t0) {
+      const $ = c(5);
+      const {id, tick} = t0;
+      const [count, setCount] = useState(0);
+      let t1;
+      if ($[0] === Symbol.for('react.memo_cache_sentinel')) {
+        t1 = () => setCount(n => n + 1);
+        $[0] = t1;
+      } else {
+        t1 = $[0];
+      }
+      onClick = t1;
+      let t2;
+      if ($[1] !== id) {
+        t2 = getAsyncText('id' + id);
+        $[1] = id;
+        $[2] = t2;
+      } else {
+        t2 = $[2];
+      }
+      const text = use(t2);
+      return <Text text={`${text}:${tick}:${count}`} />;
+    }
+
+    function Parent() {
+      const [id, _setId] = useState(1);
+      const [tick, _setTick] = useState(0);
+      setId = _setId;
+      setTick = _setTick;
+      return <App id={id} tick={tick} />;
+    }
+
+    async function mount() {
+      const root = ReactNoop.createRoot();
+      await act(() => root.render(boundary(<Parent />)));
+      assertLog(['Async text requested [id1]', 'Loading...']);
+      await act(() => resolveTextRequests('id1'));
+      assertLog(['id1:0:0']);
+      return root;
+    }
+
+    // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
+    it('requests once when an urgent update commits while it is pending', async () => {
+      const root = await mount();
+
+      await act(() => startTransition(() => setId(2)));
+      assertLog(['Async text requested [id2]', 'Loading...']);
+
+      // The urgent render has id 1 and commits. The Transition renders again
+      // on top of it with the promise of its first render.
+      await act(() => setTick(1));
+      assertLog(['id1:1:0', 'Loading...']);
+      expect(root).toMatchRenderedOutput('id1:1:0');
+
+      await act(() => resolveTextRequests('id2'));
+      assertLog(['id2:1:0']);
+      expect(root).toMatchRenderedOutput('id2:1:0');
+    });
+
+    // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
+    it('requests once when two urgent updates commit while it is pending', async () => {
+      const root = await mount();
+
+      await act(() => startTransition(() => setId(2)));
+      assertLog(['Async text requested [id2]', 'Loading...']);
+
+      await act(() => setTick(1));
+      assertLog(['id1:1:0', 'Loading...']);
+      await act(() => setTick(2));
+      assertLog(['id1:2:0', 'Loading...']);
+      expect(root).toMatchRenderedOutput('id1:2:0');
+
+      await act(() => resolveTextRequests('id2'));
+      assertLog(['id2:2:0']);
+      expect(root).toMatchRenderedOutput('id2:2:0');
+    });
+
+    // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
+    it('does not show or request stale values when the Transition is abandoned', async () => {
+      const root = await mount();
+
+      await act(() => startTransition(() => setId(2)));
+      assertLog(['Async text requested [id2]', 'Loading...']);
+
+      // The urgent update goes back to id 1, after the Transition's update.
+      await act(() => {
+        setId(1);
+        setTick(1);
+      });
+      // id 1 is not requested again, and id 2 is not shown.
+      assertLog(['id1:1:0']);
+      expect(root).toMatchRenderedOutput('id1:1:0');
+
+      await act(() => resolveTextRequests('id2'));
+      assertLog([]);
+      expect(root).toMatchRenderedOutput('id1:1:0');
+    });
+
+    // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
+    it('a callback from a sentinel slot still updates the live fiber', async () => {
+      const root = await mount();
+
+      await act(() => startTransition(() => setId(2)));
+      assertLog(['Async text requested [id2]', 'Loading...']);
+      await act(() => setTick(1));
+      assertLog(['id1:1:0', 'Loading...']);
+      await act(() => resolveTextRequests('id2'));
+      assertLog(['id2:1:0']);
+
+      await act(() => onClick());
+      assertLog(['id2:1:1']);
+      expect(root).toMatchRenderedOutput('id2:1:1');
+    });
+  });
+
   // @gate enableSuspendedMemoReuse
   it('a hidden Activity requests once while it prerenders', async () => {
     const root = ReactNoop.createRoot();
