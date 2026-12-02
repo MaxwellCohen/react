@@ -983,29 +983,32 @@ export function saveSuspendedMounts(
       ? root
       : getSuspendedMountsHolder(root, boundary);
   if (holder === root) {
+    // Release them when a render in these lanes commits.
     root._suspendedMountsLanes = mergeLanes(
-      root._suspendedMounts == null
-        ? NoLanes
-        : (root._suspendedMountsLanes as any),
+      root._suspendedMountsLanes as any,
       lanes,
     );
   }
-  const mounts = holder._suspendedMounts || (holder._suspendedMounts = []);
-  for (let f: Fiber | null = sourceFiber; f !== null; f = f.return) {
+  let mounts = holder._suspendedMounts;
+  for (let f: Fiber | null = sourceFiber; f !== boundary; f = f.return) {
+    if (f === null) {
+      break;
+    }
     if (
       f.alternate === null &&
       (f.tag === FunctionComponent ||
         f.tag === ForwardRef ||
         f.tag === SimpleMemoComponent)
     ) {
+      if (mounts == null) {
+        mounts = holder._suspendedMounts = [];
+      }
+      // Replace what an earlier attempt saved for this position.
       let i = 0;
       while (i < mounts.length && !isSamePosition(mounts[i], f)) {
         i++;
       }
       mounts[i] = f;
-    }
-    if (f === boundary) {
-      break;
     }
   }
 }

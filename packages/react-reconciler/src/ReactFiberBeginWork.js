@@ -2397,7 +2397,11 @@ function updateSuspenseComponent(
       }
 
       const next = bailoutOffscreenComponent(null, primaryChildFragment);
-      if (enableSuspendedMemoReuse && suspendedPrimaryChildFragment !== null) {
+      if (
+        enableSuspendedMemoReuse &&
+        suspendedPrimaryChildFragment !== null &&
+        suspendedPrimaryChildFragment.stateNode !== null
+      ) {
         // Keep the mounts that suspended in the primary tree this one replaces.
         primaryChildFragment.stateNode._suspendedMounts =
           suspendedPrimaryChildFragment.stateNode._suspendedMounts;

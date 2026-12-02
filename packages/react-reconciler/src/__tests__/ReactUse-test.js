@@ -1577,6 +1577,46 @@ describe('ReactUse', () => {
   });
 
   // @gate enableSuspendedMemoReuse
+  it("keeps a suspended transition's useMemo promise when the boundary it mounts into commits an urgent update", async () => {
+    let setLabel;
+    let setPage;
+    function App({text}) {
+      const promise = useMemo(() => getAsyncText(text), [text]);
+      return <Text text={use(promise)} />;
+    }
+    function Shell() {
+      const [label, _setLabel] = useState('');
+      const [page, _setPage] = useState(null);
+      setLabel = _setLabel;
+      setPage = _setPage;
+      return (
+        <Suspense fallback={<Text text="Loading..." />}>
+          <Text text={'Label' + label} />
+          {page !== null ? <App text={page} /> : null}
+        </Suspense>
+      );
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<Shell />));
+    assertLog(['Label']);
+
+    await act(() => startTransition(() => setPage('A')));
+    assertLog(['Label', 'Async text requested [A]', 'Loading...']);
+    expect(root).toMatchRenderedOutput('Label');
+
+    // The urgent update changes content inside the same boundary. The
+    // transition restarts and does not request A again.
+    await act(() => setLabel('!'));
+    assertLog(['Label!', 'Label!', 'Loading...']);
+    expect(root).toMatchRenderedOutput('Label!');
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['Label!', 'A']);
+    expect(root).toMatchRenderedOutput('Label!A');
+  });
+
+  // @gate enableSuspendedMemoReuse
   it('keeps useId, useState and useRef values across suspended mount attempts', async () => {
     const seen = [];
     let initializerCalls = 0;
