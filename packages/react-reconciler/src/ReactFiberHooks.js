@@ -21,6 +21,7 @@ import type {
   Dispatcher,
   HookType,
   MemoCache,
+  SuspendedRender,
 } from './ReactInternalTypes';
 import type {Lanes, Lane} from './ReactFiberLane';
 import type {HookFlags} from './ReactHookEffectTags';
@@ -546,36 +547,32 @@ export function renderWithHooks<Props, SecondArg>(
   if (enableSuspendedMemoReuse) {
     const root: FiberRoot = getWorkInProgressRoot() as any;
     const holder = getSuspendedRendersHolder(root);
-    const renders = holder._suspendedRenders;
-    for (let i = 0; renders != null && i < renders.length; i++) {
-      const suspended = renders[i];
+    const lanes = getWorkInProgressRootRenderLanes();
+    const suspended = findSuspendedRender(holder, root, workInProgress, lanes);
+    if (suspended !== null) {
+      nextReusableHook = suspended.memoizedState;
+      const memoCache = suspended.memoCache;
       if (
-        // What was saved on the root belongs to a render in specific lanes.
-        (holder !== root ||
-          includesSomeLane(
-            suspended.lanes,
-            getWorkInProgressRootRenderLanes(),
-          )) &&
-        isSamePosition(suspended.fiber, workInProgress)
+        memoCache !== null &&
+        // An update takes over the cache only if it is that same render
+        // again. Otherwise it may be going back to what is committed, and the
+        // cache that was cloned from the committed one has that.
+        (current === null ||
+          ((holder !== root || suspended.lanes === lanes) &&
+            (shallowEqual(suspended.props, props) ||
+              !shallowEqual(current.memoizedProps, props)) &&
+            !checkIfContextChanged({
+              lanes: NoLanes,
+              firstContext: suspended.firstContext,
+            }) &&
+            !hasNewUpdate(current)))
       ) {
-        nextReusableHook = suspended.memoizedState;
-        const memoCache = suspended.memoCache;
-        if (
-          memoCache !== null &&
-          // Keep the committed cache when this render has the committed props
-          // and the one that suspended did not: it was for something else.
-          (current === null ||
-            shallowEqual(suspended.props, props) ||
-            !shallowEqual(current.memoizedProps, props))
-        ) {
-          // Only the cache is shared with that render. The rest of the queue,
-          // such as its effects, belongs to a fiber that was thrown away.
-          memoCache.index = 0;
-          const updateQueue = createFunctionComponentUpdateQueue();
-          updateQueue.memoCache = memoCache;
-          workInProgress.updateQueue = updateQueue as any;
-        }
-        break;
+        // Only the cache is shared with that render. The rest of the queue,
+        // such as its effects, belongs to a fiber that was thrown away.
+        memoCache.index = 0;
+        const updateQueue = createFunctionComponentUpdateQueue();
+        updateQueue.memoCache = memoCache;
+        workInProgress.updateQueue = updateQueue as any;
       }
     }
   }
@@ -999,7 +996,6 @@ export function saveSuspendedRenders(
   // Otherwise the whole render may be thrown away, so save up to the root.
   const boundary = getFallbackBoundary();
   const holder = getSuspendedRendersHolder(root);
-  let renders = holder._suspendedRenders;
   for (let f: Fiber | null = sourceFiber; f !== boundary; f = f.return) {
     if (f === null) {
       break;
@@ -1015,28 +1011,92 @@ export function saveSuspendedRenders(
         : f.memoizedState !== current.memoizedState ||
           f.updateQueue !== current.updateQueue)
     ) {
-      if (renders == null) {
-        renders = holder._suspendedRenders = [];
-      }
       const updateQueue: FunctionComponentUpdateQueue | null =
         f.updateQueue as any;
+      const memoCache =
+        updateQueue !== null && updateQueue.memoCache != null
+          ? updateQueue.memoCache
+          : null;
+      const firstContext =
+        f.dependencies !== null ? f.dependencies.firstContext : null;
       // Replace what an earlier render saved for this position.
-      let i = 0;
-      while (i < renders.length && !isSamePosition(renders[i].fiber, f)) {
-        i++;
+      const suspended = findSuspendedRender(holder, root, f, lanes);
+      if (suspended !== null) {
+        suspended.fiber = f;
+        suspended.lanes = lanes;
+        suspended.props = f.pendingProps;
+        suspended.firstContext = firstContext;
+        suspended.memoizedState = f.memoizedState;
+        suspended.memoCache = memoCache;
+      } else {
+        const renders =
+          holder._suspendedRenders || (holder._suspendedRenders = new Map());
+        const hash = getPositionHash(f);
+        const bucket = renders.get(hash);
+        const entry = {
+          fiber: f,
+          lanes,
+          props: f.pendingProps,
+          firstContext,
+          memoizedState: f.memoizedState,
+          memoCache,
+        };
+        if (bucket === undefined) {
+          renders.set(hash, [entry]);
+        } else {
+          bucket.push(entry);
+        }
       }
-      renders[i] = {
-        fiber: f,
-        lanes,
-        props: f.pendingProps,
-        memoizedState: f.memoizedState,
-        memoCache:
-          updateQueue !== null && updateQueue.memoCache != null
-            ? updateQueue.memoCache
-            : null,
-      };
     }
   }
+}
+
+// The suspended render saved for this position. What is on the root belongs
+// to a render in specific lanes; what is on a boundary belongs to its content.
+function findSuspendedRender(
+  holder: OffscreenInstance | FiberRoot,
+  root: FiberRoot,
+  fiber: Fiber,
+  lanes: Lanes,
+): SuspendedRender | null {
+  const renders = holder._suspendedRenders;
+  const bucket = renders != null ? renders.get(getPositionHash(fiber)) : null;
+  if (bucket != null) {
+    for (let i = 0; i < bucket.length; i++) {
+      const suspended = bucket[i];
+      if (
+        (holder !== root || includesSomeLane(suspended.lanes, lanes)) &&
+        isSamePosition(suspended.fiber, fiber)
+      ) {
+        return suspended;
+      }
+    }
+  }
+  return null;
+}
+
+// Whether this component has state updates that no render has processed yet.
+function hasNewUpdate(current: Fiber): boolean {
+  let hook: Hook | null = current.memoizedState;
+  while (hook !== null) {
+    if (hook.queue !== null && hook.queue.pending != null) {
+      return true;
+    }
+    hook = hook.next;
+  }
+  return false;
+}
+
+// Suspended renders are grouped by the indices of the nearest fibers, so that
+// finding one does not get slower as more of them are saved.
+function getPositionHash(fiber: Fiber): number {
+  let hash = 0;
+  let f: Fiber | null = fiber;
+  for (let i = 0; i < 8 && f !== null; i++) {
+    hash = (hash * 31 + f.index) | 0;
+    f = f.return;
+  }
+  return hash;
 }
 
 // Where suspended renders are saved, and looked for, at this point in the tree.
@@ -1063,6 +1123,7 @@ function getFallbackBoundary(): Fiber | null {
       if (
         current !== null &&
         current.memoizedState !== null &&
+        current.memoizedState.dehydrated === null &&
         offscreen !== null &&
         offscreen.tag === OffscreenComponent &&
         offscreen.stateNode !== null

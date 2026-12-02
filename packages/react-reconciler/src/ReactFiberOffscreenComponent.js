@@ -59,5 +59,5 @@ export type OffscreenInstance = {
   _pendingMarkers: Set<TracingMarkerInstance> | null,
   _transitions: Set<Transition> | null,
   _retryCache: WeakSet<Wakeable> | Set<Wakeable> | null,
-  _suspendedRenders?: Array<SuspendedRender> | null,
+  _suspendedRenders?: Map<number, Array<SuspendedRender>> | null,
 };

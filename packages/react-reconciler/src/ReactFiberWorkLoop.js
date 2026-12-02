@@ -14,7 +14,7 @@ import type {
   Thenable,
   GestureOptionsRequired,
 } from 'shared/ReactTypes';
-import type {Fiber, FiberRoot} from './ReactInternalTypes';
+import type {Fiber, FiberRoot, SuspendedRender} from './ReactInternalTypes';
 import type {Lanes, Lane} from './ReactFiberLane';
 import type {ActivityState} from './ReactFiberActivityComponent';
 import type {SuspenseState} from './ReactFiberSuspenseComponent';
@@ -3715,12 +3715,21 @@ function commitRoot(
     updatedLanes,
     suspendedRetryLanes,
   );
-  if (enableSuspendedMemoReuse && root._suspendedRenders != null) {
+  const suspendedRenders = enableSuspendedMemoReuse
+    ? root._suspendedRenders
+    : null;
+  if (suspendedRenders != null) {
     // Keep the suspended renders whose lanes are all still pending.
-    const stillPending = root._suspendedRenders.filter(suspended =>
-      isSubsetOfLanes(remainingLanes, suspended.lanes),
-    );
-    root._suspendedRenders = stillPending.length > 0 ? stillPending : null;
+    const stillPending: Map<number, Array<SuspendedRender>> = new Map();
+    suspendedRenders.forEach((bucket, hash) => {
+      const kept = bucket.filter(suspended =>
+        isSubsetOfLanes(remainingLanes, suspended.lanes),
+      );
+      if (kept.length > 0) {
+        stillPending.set(hash, kept);
+      }
+    });
+    root._suspendedRenders = stillPending.size > 0 ? stillPending : null;
   }
 
   // Reset this before firing side effects so we can detect recursive updates.

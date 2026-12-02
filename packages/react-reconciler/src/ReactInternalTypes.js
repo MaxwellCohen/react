@@ -85,6 +85,7 @@ export type SuspendedRender = {
   fiber: Fiber,
   lanes: Lanes,
   props: any,
+  firstContext: ContextDependency<mixed> | null,
   memoizedState: any,
   memoCache: MemoCache | null,
 };
@@ -256,7 +257,7 @@ type BaseFiberRootProperties = {
 
   pendingLanes: Lanes,
   // Renders that suspended, saved until the lanes that rendered them commit.
-  _suspendedRenders?: Array<SuspendedRender> | null,
+  _suspendedRenders?: Map<number, Array<SuspendedRender>> | null,
   suspendedLanes: Lanes,
   pingedLanes: Lanes,
   warmLanes: Lanes,
