@@ -4335,11 +4335,9 @@ function isDeclarativePendingMarker(node: ?Node): boolean {
 // the $RC runtime would have done.
 // The server signals an errored declarative boundary with <template data-rcr id="E:<name>">
 // (see writeDeclarativeClientRenderedBoundary). The name is on the pending range marker,
-// or the id once $RP() has renamed the attribute of a processing instruction.
+// also after $RP() swapped a processing instruction for a comment.
 function getDeclarativeBoundaryName(marker: Node): null | string {
-  const match = /(?:name|id)="([^"]*)"/.exec(
-    (marker as any as CharacterData).data,
-  );
+  const match = /name="([^"]*)"/.exec((marker as any as CharacterData).data);
   if (match !== null && match[1] !== '') {
     return match[1];
   }
@@ -4360,16 +4358,15 @@ function findDeclarativeErrorMarker(
   return instance.ownerDocument.getElementById('E:' + name);
 }
 
-// The $RP runtime is set up for this boundary: the marker is a comment or a
-// processing instruction that $RP renamed, which the parser does not patch, so the boundary is only revealed by $RV. Like with $RC,
+// The $RP runtime is set up for this boundary: the marker is a comment, which the
+// parser does not patch, so the boundary is only revealed by $RV. Like with $RC,
 // there is no patch to detect here. An error is still detected here: $RP leaves
 // the <template data-rcr> to React.
 function isPatchedByDeclarativeRuntime(marker: ?Node): boolean {
   return (
     marker != null &&
+    marker.nodeType === COMMENT_NODE &&
     isDeclarativePendingMarker(marker) &&
-    (marker.nodeType === COMMENT_NODE ||
-      !(marker as any as CharacterData).data.startsWith('name=')) &&
     typeof (window as any).$RP === 'function'
   );
 }

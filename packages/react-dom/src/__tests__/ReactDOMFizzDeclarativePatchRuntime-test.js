@@ -251,11 +251,13 @@ describe('$RP runtime (polyfill path)', () => {
     document.body.insertBefore(start, document.body.childNodes[1]);
     document.body.insertBefore(end, document.body.lastChild);
     window.$RP();
-    // Without a name it is not a target for a <template for>. The id is what React
-    // reads when the boundary errors. The nodes stay where they are.
-    expect(start.data).toBe('id="B:a"');
-    expect(start.parentNode).toBe(document.body);
-    expect(end.parentNode).toBe(document.body);
+    // A comment is not a target for a <template for>, and it still has the name
+    // that React reads when the boundary errors.
+    expect(start.parentNode).toBe(null);
+    expect(end.parentNode).toBe(null);
+    expect(document.body.innerHTML).toBe(
+      '<!--$?--><!--?start name="B:a"-->fb<!--?end --><!--/$-->',
+    );
     patch('<template for="B:a">done</template>');
     expect(visible()).toBe('done');
   });
