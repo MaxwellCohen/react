@@ -38,6 +38,7 @@ import type {
 import type {Cache} from './ReactFiberCacheComponent';
 import type {Transition} from 'react/src/ReactStartTransition';
 import type {TracingMarkerInstance} from './ReactFiberTracingMarkerComponent';
+import type {OffscreenInstance} from './ReactFiberOffscreenComponent';
 import type {ConcurrentUpdate} from './ReactFiberConcurrentUpdates';
 import type {ComponentStackNode} from 'react-server/src/ReactFizzComponentStack';
 import type {ThenableState} from './ReactFiberThenable';
@@ -260,6 +261,8 @@ type BaseFiberRootProperties = {
   pendingLanes: Lanes,
   // Renders that suspended, saved until the lanes that rendered them commit.
   _suspendedRenders?: Map<number, Array<SuspendedRender>> | null,
+  // The instances of hidden Activities that have suspended renders saved.
+  _activitySuspendedRenders?: Set<OffscreenInstance> | null,
   suspendedLanes: Lanes,
   pingedLanes: Lanes,
   warmLanes: Lanes,

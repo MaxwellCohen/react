@@ -1654,6 +1654,27 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse
+  it('releases the instances of Activities that are removed or commit visible', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(activity('hidden', <AsyncText text="A" />)));
+    assertLog(['Async text requested [A]']);
+    expect(root._fiberRoot._activitySuspendedRenders.size).toBe(1);
+
+    await act(() => root.render(null));
+    expect(root._fiberRoot._activitySuspendedRenders).toBe(null);
+
+    await act(() => root.render(activity('hidden', <AsyncText text="B" />)));
+    assertLog(['Async text requested [B]']);
+    expect(root._fiberRoot._activitySuspendedRenders.size).toBe(1);
+
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B']);
+    await act(() => root.render(activity('visible', <AsyncText text="B" />)));
+    assertLog(['B']);
+    expect(root._fiberRoot._activitySuspendedRenders).toBe(null);
+  });
+
+  // @gate enableSuspendedMemoReuse
   it('a hidden Activity with a boundary inside requests once', async () => {
     const root = ReactNoop.createRoot();
     await act(() =>

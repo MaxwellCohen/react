@@ -565,7 +565,7 @@ export function renderWithHooks<Props, SecondArg>(
             false,
           )
         : null;
-    if (suspended === null) {
+    if (suspended === null && root._activitySuspendedRenders != null) {
       // Content that was hidden when it suspended keeps its renders on the
       // instance of its Offscreen, also after it becomes visible.
       for (let f = workInProgress.return; f !== null; f = f.return) {
@@ -1083,6 +1083,17 @@ export function saveSuspendedRenders(
       };
       const hash = getPositionHash(f);
       let renders = holder._suspendedRenders;
+      if (
+        holder !== root &&
+        boundary !== null &&
+        boundary.tag === OffscreenComponent
+      ) {
+        let instances = root._activitySuspendedRenders;
+        if (instances == null) {
+          instances = root._activitySuspendedRenders = new Set();
+        }
+        instances.add(holder as any);
+      }
       if (renders == null) {
         renders = holder._suspendedRenders = new Map();
       }
@@ -1096,6 +1107,22 @@ export function saveSuspendedRenders(
         );
         bucket[index === -1 ? bucket.length : index] = entry;
       }
+    }
+  }
+}
+
+// Drops the renders saved on an Activity's instance, once its content commits
+// visible or it is deleted.
+export function releaseSuspendedRenders(
+  root: FiberRoot,
+  instance: OffscreenInstance,
+): void {
+  instance._suspendedRenders = null;
+  const instances = root._activitySuspendedRenders;
+  if (instances != null) {
+    instances.delete(instance);
+    if (instances.size === 0) {
+      root._activitySuspendedRenders = null;
     }
   }
 }

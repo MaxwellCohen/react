@@ -3731,6 +3731,19 @@ function commitRoot(
     });
     root._suspendedRenders = stillPending.size > 0 ? stillPending : null;
   }
+  const activityInstances = enableSuspendedMemoReuse
+    ? root._activitySuspendedRenders
+    : null;
+  if (activityInstances != null) {
+    activityInstances.forEach(instance => {
+      if (instance._suspendedRenders == null) {
+        activityInstances.delete(instance);
+      }
+    });
+    if (activityInstances.size === 0) {
+      root._activitySuspendedRenders = null;
+    }
+  }
 
   // Reset this before firing side effects so we can detect recursive updates.
   didIncludeCommitPhaseUpdate = false;
