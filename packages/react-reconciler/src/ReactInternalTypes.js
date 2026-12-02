@@ -80,8 +80,6 @@ export type Dependencies = {
   ...
 };
 
-export type SuspendedMount = {fiber: Fiber, path: Array<mixed>};
-
 export type MemoCache = {
   data: Array<Array<any>>,
   index: number,
@@ -249,8 +247,8 @@ type BaseFiberRootProperties = {
   hiddenUpdates: LaneMap<Array<ConcurrentUpdate> | null>,
 
   pendingLanes: Lanes,
-  // Mounts from a render that suspended without committing.
-  _suspendedMounts?: Array<SuspendedMount> | null,
+  // Mounts that suspended in a render that did not commit.
+  _suspendedMounts?: Array<Fiber> | null,
   _suspendedMountsLanes?: Lanes,
   suspendedLanes: Lanes,
   pingedLanes: Lanes,

@@ -556,20 +556,14 @@ describe('useSyncExternalStore', () => {
     await act(() => {
       resolveText('A');
     });
-    if (gate(flags => flags.enableSuspendedMemoReuse)) {
-      // The useMemo that sets the store ran during the prerender, and the
-      // retry reuses it instead of setting the store again.
-      assertLog(['A', 'B']);
-    } else {
-      assertLog([
-        'A',
-        'B',
-        'A',
-        'B',
-        'B',
-        ...(gate('alwaysThrottleRetries') ? [] : ['B']),
-      ]);
-    }
+    assertLog([
+      'A',
+      'B',
+      'A',
+      'B',
+      'B',
+      ...(gate('alwaysThrottleRetries') ? [] : ['B']),
+    ]);
 
     expect(root).toMatchRenderedOutput('AB');
   });

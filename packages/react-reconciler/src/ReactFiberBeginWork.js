@@ -216,8 +216,6 @@ import {
   bailoutHooks,
   replaySuspendedComponentWithHooks,
   renderTransitionAwareHostComponentWithHooks,
-  collectSuspendedMounts,
-  stashSuspendedMounts,
 } from './ReactFiberHooks';
 import {stopProfilerTimerIfRunning} from './ReactProfilerTimer';
 import {
@@ -2314,13 +2312,6 @@ function updateSuspenseComponent(
     showFallback = true;
     workInProgress.flags &= ~DidCapture;
   }
-  // Save what mounted in the attempt we're throwing away.
-  const suspendedMounts =
-    enableSuspendedMemoReuse &&
-    didSuspend &&
-    (current === null || workInProgress.child !== current.child)
-      ? collectSuspendedMounts(workInProgress.child)
-      : null;
 
   // Check if the primary children spawned a deferred task (useDeferredValue)
   // during the first pass.
@@ -2369,6 +2360,7 @@ function updateSuspenseComponent(
     if (showFallback) {
       pushFallbackTreeSuspenseHandler(workInProgress);
 
+      const suspendedPrimaryChildFragment = workInProgress.child;
       mountSuspenseFallbackChildren(
         workInProgress,
         nextPrimaryChildren,
@@ -2405,9 +2397,10 @@ function updateSuspenseComponent(
       }
 
       const next = bailoutOffscreenComponent(null, primaryChildFragment);
-      if (suspendedMounts !== null) {
-        // Not counted until the fallback commits.
-        primaryChildFragment.stateNode._suspendedMounts = suspendedMounts;
+      if (enableSuspendedMemoReuse && suspendedPrimaryChildFragment !== null) {
+        // Keep the mounts that suspended in the primary tree this one replaces.
+        primaryChildFragment.stateNode._suspendedMounts =
+          suspendedPrimaryChildFragment.stateNode._suspendedMounts;
       }
       return next;
     } else if (enableCPUSuspense && nextProps.defer === true) {
@@ -2530,14 +2523,7 @@ function updateSuspenseComponent(
         renderLanes,
       );
       workInProgress.memoizedState = SUSPENDED_MARKER;
-      const next = bailoutOffscreenComponent(
-        current.child,
-        primaryChildFragment,
-      );
-      if (suspendedMounts !== null) {
-        stashSuspendedMounts(primaryChildFragment.stateNode, suspendedMounts);
-      }
-      return next;
+      return bailoutOffscreenComponent(current.child, primaryChildFragment);
     } else {
       if (
         prevState !== null &&

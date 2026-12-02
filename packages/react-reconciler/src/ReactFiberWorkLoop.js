@@ -264,9 +264,6 @@ import {
   resetHooksAfterThrow,
   resetHooksOnUnwind,
   ContextOnlyDispatcher,
-  collectSuspendedMounts,
-  stashSuspendedMounts,
-  releaseSuspendedMounts,
 } from './ReactFiberHooks';
 import {DefaultAsyncDispatcher} from './ReactFiberAsyncDispatcher';
 import {
@@ -1408,17 +1405,6 @@ function finishConcurrentRender(
       // This is a transition, so we should exit without committing a
       // placeholder and without scheduling a timeout. Delay indefinitely
       // until we receive more data.
-      if (enableSuspendedMemoReuse) {
-        // Let the retry reuse what mounted in this attempt.
-        root._suspendedMountsLanes =
-          root._suspendedMounts == null
-            ? lanes
-            : mergeLanes(root._suspendedMountsLanes as any, lanes);
-        stashSuspendedMounts(
-          root,
-          collectSuspendedMounts(root.current.alternate),
-        );
-      }
       if (enableProfilerTimer && enableComponentPerformanceTrack) {
         setCurrentTrackFromLanes(lanes);
         logSuspendedRenderPhase(
@@ -3733,8 +3719,9 @@ function commitRoot(
     enableSuspendedMemoReuse &&
     ((root._suspendedMountsLanes as any) & ~remainingLanes) !== NoLanes
   ) {
-    // A Transition that saved mounts has finished.
-    releaseSuspendedMounts(root);
+    // A render that saved its suspended mounts on the root has committed.
+    root._suspendedMounts = null;
+    root._suspendedMountsLanes = NoLanes;
   }
 
   // Reset this before firing side effects so we can detect recursive updates.

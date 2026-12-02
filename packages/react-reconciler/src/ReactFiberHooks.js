@@ -21,7 +21,6 @@ import type {
   Dispatcher,
   HookType,
   MemoCache,
-  SuspendedMount,
 } from './ReactInternalTypes';
 import type {Lanes, Lane} from './ReactFiberLane';
 import type {HookFlags} from './ReactHookEffectTags';
@@ -62,6 +61,7 @@ import {
   includesBlockingLane,
   includesOnlyNonUrgentLanes,
   mergeLanes,
+  includesOnlyTransitions,
   removeLanes,
   intersectLanes,
   isTransitionLane,
@@ -155,6 +155,10 @@ import {
 } from './ReactFiberThenable';
 import type {ThenableState} from './ReactFiberThenable';
 import type {OffscreenInstance} from './ReactFiberOffscreenComponent';
+import {
+  getSuspenseHandler,
+  getShellBoundary,
+} from './ReactFiberSuspenseContext';
 import type {Transition} from 'react/src/ReactStartTransition';
 import {
   peekEntangledActionLane,
@@ -296,9 +300,6 @@ let thenableState: ThenableState | null = null;
 // hook being mounted now.
 let nextReusableHook: Hook | null = null;
 let reusableHook: Hook | null = null;
-// Number of Offscreen instances holding suspended mounts.
-let suspendedMountsCount: number = 0;
-let reusableHookTypesDev: Array<HookType> | null | void = null;
 
 // Used for ids that are generated completely client-side (i.e. not during
 // hydration). This counter is global, so client ids are not stable across
@@ -329,21 +330,6 @@ function mountHookTypesDev(): void {
       hookTypesDev = [hookName];
     } else {
       hookTypesDev.push(hookName);
-    }
-    const i = (hookTypesDev as any).length - 1;
-    if (enableSuspendedMemoReuse && reusableHookTypesDev != null) {
-      if (
-        i < reusableHookTypesDev.length &&
-        reusableHookTypesDev[i] !== hookName
-      ) {
-        console.error(
-          'React has detected a change in the order of Hooks called by %s ' +
-            'between a suspended render and its retry. Values saved from the ' +
-            'suspended render may be given to the wrong Hook.',
-          getComponentNameFromFiber(currentlyRenderingFiber),
-        );
-        reusableHookTypesDev = null;
-      }
     }
   }
 }
@@ -557,17 +543,15 @@ export function renderWithHooks<Props, SecondArg>(
   workInProgress.memoizedState = null;
   workInProgress.updateQueue = null;
   workInProgress.lanes = NoLanes;
-  if (
-    enableSuspendedMemoReuse &&
-    current === null &&
-    suspendedMountsCount > 0
-  ) {
-    const abandoned = findSuspendedMount(workInProgress);
+  if (enableSuspendedMemoReuse && current === null) {
+    const root: FiberRoot = getWorkInProgressRoot() as any;
+    const abandoned =
+      findSuspendedMount(
+        workInProgress,
+        getSuspendedMountsHolder(root, getSuspenseHandler())._suspendedMounts,
+      ) || findSuspendedMount(workInProgress, root._suspendedMounts);
     if (abandoned !== null) {
       nextReusableHook = abandoned.memoizedState;
-      if (__DEV__) {
-        reusableHookTypesDev = abandoned._debugHookTypes;
-      }
       if ((workInProgress.updateQueue = abandoned.updateQueue) !== null) {
         resetFunctionComponentUpdateQueue(abandoned.updateQueue as any);
       }
@@ -714,9 +698,6 @@ function finishRenderingHooks<Props, SecondArg>(
   if (enableSuspendedMemoReuse) {
     nextReusableHook = null;
     reusableHook = null;
-    if (__DEV__) {
-      reusableHookTypesDev = null;
-    }
   }
   currentHook = null;
   workInProgressHook = null;
@@ -985,127 +966,94 @@ export function resetHooksAfterThrow(): void {
   ReactSharedInternals.H = ContextOnlyDispatcher;
 }
 
-// When a Suspense boundary switches to its fallback, or a Transition suspends,
-// save the function components that mounted in the abandoned attempt. They live
-// on the Offscreen instance (or the root) until the content commits, and a
-// remount at the same position starts from their hooks.
-export function collectSuspendedMounts(
-  holder: Fiber | null,
-): Array<SuspendedMount> {
-  const mounts: Array<SuspendedMount> = [];
-  if (holder === null) {
-    return mounts;
+// When a component suspends while mounting, save it and the ancestors that
+// were still rendering, so that the next attempt can start from their hooks
+// instead of from scratch. They live on the boundary that will show a fallback,
+// or on the root if this render is not going to commit.
+export function saveSuspendedMounts(
+  root: FiberRoot,
+  boundary: Fiber | null,
+  sourceFiber: Fiber,
+  lanes: Lanes,
+): void {
+  // A Transition that suspends in content that is already visible stays on the
+  // previous screen instead of committing a fallback.
+  const holder =
+    includesOnlyTransitions(lanes) && getShellBoundary() === null
+      ? root
+      : getSuspendedMountsHolder(root, boundary);
+  if (holder === root) {
+    root._suspendedMountsLanes = mergeLanes(
+      root._suspendedMounts == null
+        ? NoLanes
+        : (root._suspendedMountsLanes as any),
+      lanes,
+    );
   }
-  let f: Fiber = holder;
-  do {
-    // Only go down into children that were rendered in this attempt.
-    while (
-      f.child !== null &&
-      (f.alternate === null || f.child !== f.alternate.child)
+  const mounts = holder._suspendedMounts || (holder._suspendedMounts = []);
+  for (let f: Fiber | null = sourceFiber; f !== null; f = f.return) {
+    if (
+      f.alternate === null &&
+      (f.tag === FunctionComponent ||
+        f.tag === ForwardRef ||
+        f.tag === SimpleMemoComponent)
     ) {
-      f = f.child;
+      let i = 0;
+      while (i < mounts.length && !isSamePosition(mounts[i], f)) {
+        i++;
+      }
+      mounts[i] = f;
     }
-    while (f !== holder) {
-      const parent: Fiber = f.return as any;
-      const next = f.sibling;
-      if (
-        f.alternate === null &&
-        (f.tag === FunctionComponent ||
-          f.tag === ForwardRef ||
-          f.tag === SimpleMemoComponent) &&
-        (f.memoizedState !== null || f.updateQueue !== null)
-      ) {
-        mounts.push({fiber: f, path: getPath(f, holder)});
-        // Detach it so that it doesn't keep the abandoned tree alive.
-        f.return = f.child = f.sibling = null;
-      }
-      if (next !== null) {
-        f = next;
-        break;
-      }
-      f = parent;
-    }
-  } while (f !== holder);
-  return mounts;
-}
-
-export function stashSuspendedMounts(
-  instance: OffscreenInstance | FiberRoot,
-  mounts: Array<SuspendedMount>,
-): void {
-  const prev = instance._suspendedMounts;
-  if (prev == null) {
-    suspendedMountsCount++;
-  } else {
-    // Keep mounts from earlier attempts that this attempt didn't reach.
-    const count = mounts.length;
-    for (let i = 0; i < prev.length; i++) {
-      let replaced = false;
-      for (let j = 0; j < count && !replaced; j++) {
-        replaced = isSamePath(mounts[j].path, prev[i].path);
-      }
-      if (!replaced) {
-        mounts.push(prev[i]);
-      }
+    if (f === boundary) {
+      break;
     }
   }
-  instance._suspendedMounts = mounts;
 }
 
-// A new boundary saves its mounts without counting them, because the render
-// may never commit. They count once its fallback commits.
-export function retainSuspendedMounts(instance: OffscreenInstance): void {
-  if (instance._suspendedMounts != null) {
-    suspendedMountsCount++;
-  }
+// The primary tree of a boundary is an Offscreen fiber, whose instance outlives
+// the attempts to render it.
+function getSuspendedMountsHolder(
+  root: FiberRoot,
+  boundary: Fiber | null,
+): OffscreenInstance | FiberRoot {
+  const offscreen =
+    boundary === null || boundary.tag === OffscreenComponent
+      ? boundary
+      : boundary.child;
+  return offscreen !== null &&
+    offscreen.tag === OffscreenComponent &&
+    offscreen.stateNode !== null
+    ? offscreen.stateNode
+    : root;
 }
 
-export function releaseSuspendedMounts(
-  instance: OffscreenInstance | FiberRoot,
-): void {
-  if (instance._suspendedMounts != null) {
-    instance._suspendedMounts = null;
-    suspendedMountsCount--;
-  }
-}
-
-function findSuspendedMount(fiber: Fiber): Fiber | null {
-  for (let a = fiber.return; a !== null; a = a.return) {
-    const holder: Fiber = a;
-    if (holder.tag === OffscreenComponent || holder.tag === HostRoot) {
-      const mounts =
-        holder.stateNode === null ? null : holder.stateNode._suspendedMounts;
-      if (mounts != null) {
-        const path = getPath(fiber, holder);
-        for (let i = 0; i < mounts.length; i++) {
-          if (isSamePath(mounts[i].path, path)) {
-            return mounts[i].fiber;
-          }
-        }
+function findSuspendedMount(fiber: Fiber, mounts: ?Array<Fiber>): Fiber | null {
+  if (mounts != null) {
+    for (let i = 0; i < mounts.length; i++) {
+      if (isSamePosition(mounts[i], fiber)) {
+        return mounts[i];
       }
     }
   }
   return null;
 }
 
-// The elementType, key and index of each fiber from this one up to the holder.
-function getPath(fiber: Fiber, holder: Fiber | null): Array<mixed> {
-  const path: Array<mixed> = [];
-  for (let f: Fiber = fiber; f !== holder; f = f.return as any) {
-    path.push(f.elementType, f.key, f.index);
-  }
-  return path;
-}
-
-function isSamePath(a: Array<mixed>, b: Array<mixed>): boolean {
-  let i = a.length;
-  if (i !== b.length) {
-    return false;
-  }
-  while (i-- > 0) {
-    if (a[i] !== b[i]) {
+// Whether two fibers are at the same position in the tree. Fibers that were
+// never committed are compared by type, key and index, up to an ancestor that
+// both attempts share.
+function isSamePosition(a: Fiber, b: Fiber): boolean {
+  while (a !== b && a.alternate !== b) {
+    if (
+      a.elementType !== b.elementType ||
+      a.key !== b.key ||
+      a.index !== b.index ||
+      a.return === null ||
+      b.return === null
+    ) {
       return false;
     }
+    a = a.return;
+    b = b.return;
   }
   return true;
 }
@@ -1138,10 +1086,6 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   workInProgressHook = null;
 
   if (__DEV__) {
-    if (enableSuspendedMemoReuse && hookTypesDev !== null) {
-      // Keep them for the order check if a later attempt reuses these hooks.
-      workInProgress._debugHookTypes = hookTypesDev;
-    }
     hookTypesDev = null;
     hookTypesUpdateIndexDev = -1;
 
@@ -1155,9 +1099,6 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   if (enableSuspendedMemoReuse) {
     nextReusableHook = null;
     reusableHook = null;
-    if (__DEV__) {
-      reusableHookTypesDev = null;
-    }
   }
 }
 
