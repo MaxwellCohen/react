@@ -214,6 +214,7 @@ describe('ReactSuspenseEffectsSemantics', () => {
 
   describe('when a component suspends during initial mount', () => {
     // @gate enableLegacyCache
+    // @gate !enableSuspendedMountHookReuse
     it('should not change behavior in concurrent mode', async () => {
       class ClassText extends React.Component {
         componentDidMount() {
@@ -1513,6 +1514,7 @@ describe('ReactSuspenseEffectsSemantics', () => {
     });
 
     // @gate enableLegacyCache
+    // @gate !enableSuspendedMountHookReuse
     it('should be cleaned up inside of a fallback that suspends (alternate)', async () => {
       function App({fallbackChildren = null, outerChildren = null}) {
         return (

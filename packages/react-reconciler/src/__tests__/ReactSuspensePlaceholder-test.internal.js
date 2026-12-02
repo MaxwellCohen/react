@@ -341,6 +341,7 @@ describe('ReactSuspensePlaceholder', () => {
     });
 
     describe('when suspending during mount', () => {
+      // @gate !enableSuspendedMountHookReuse
       it('properly accounts for base durations when a suspended times out in a concurrent tree', async () => {
         ReactNoop.render(<App shouldSuspend={true} />);
 

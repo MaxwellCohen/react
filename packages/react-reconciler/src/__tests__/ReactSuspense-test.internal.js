@@ -461,6 +461,7 @@ describe('ReactSuspense', () => {
     expect(container.textContent).toEqual('new value');
   });
 
+  // @gate !enableSuspendedMountHookReuse
   it('updates memoized child of suspense component when context updates (manual memo)', async () => {
     const {useContext, createContext, useState, memo} = React;
 

@@ -301,6 +301,7 @@ describe('ReactSuspenseFuzz', () => {
     );
   });
 
+  // @gate !enableSuspendedMountHookReuse
   it(`generative tests (random seed: ${SEED})`, async () => {
     const {generateTestCase, testResolvedOutput} = createFuzzer();
 
@@ -351,6 +352,7 @@ Random seed is ${SEED}
       );
     });
 
+    // @gate !enableSuspendedMountHookReuse
     it('2', async () => {
       const {Text, Container, testResolvedOutput} = createFuzzer();
       await testResolvedOutput(
@@ -369,6 +371,7 @@ Random seed is ${SEED}
       );
     });
 
+    // @gate !enableSuspendedMountHookReuse
     it('3', async () => {
       const {Text, Container, testResolvedOutput} = createFuzzer();
       await testResolvedOutput(

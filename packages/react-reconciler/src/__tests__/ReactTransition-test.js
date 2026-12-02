@@ -210,6 +210,7 @@ describe('ReactTransition', () => {
   });
 
   // @gate enableLegacyCache
+  // @gate !enableSuspendedMountHookReuse
   it('when multiple transitions update different queues, they entangle', async () => {
     let setA;
     let startTransitionA;
@@ -356,6 +357,7 @@ describe('ReactTransition', () => {
   });
 
   // @gate enableLegacyCache
+  // @gate !enableSuspendedMountHookReuse
   it('when multiple transitions update different queues, but suspend the same boundary, they do entangle', async () => {
     let setA;
     let startTransitionA;

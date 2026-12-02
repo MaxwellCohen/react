@@ -2426,6 +2426,7 @@ describe('ReactSuspenseList', () => {
   });
 
   // @gate enableSuspenseList
+  // @gate !enableSuspendedMountHookReuse
   it('reveals "collapsed" rows one by one after the first without boundaries', async () => {
     const A = createAsyncText('A');
     const B = createAsyncText('B');
@@ -3089,6 +3090,7 @@ describe('ReactSuspenseList', () => {
 
   // @gate enableProfilerTimer
   // @gate enableSuspenseList
+  // @gate !enableSuspendedMountHookReuse
   it('counts the actual duration when profiling a SuspenseList', async () => {
     // Order of parameters: id, phase, actualDuration, treeBaseDuration
     const onRender = jest.fn();

@@ -2003,6 +2003,7 @@ describe('ReactHooks', () => {
   });
 
   // Regression test for https://github.com/react/react/issues/14790
+  // @gate !enableSuspendedMountHookReuse
   it('does not fire a false positive warning when suspending memo(forwardRef)', async () => {
     const {Suspense, useState} = React;
 

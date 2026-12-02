@@ -135,4 +135,60 @@ describe('ReactSuspendedMountHookReuse', () => {
     assertLog(['World']);
     expect(root).toMatchRenderedOutput('World');
   });
+
+  // @gate enableSuspendedMountHookReuse
+  it('reuses useId from a suspended mount', async () => {
+    const useId = React.useId;
+    let idOnFirstAttempt = null;
+    let idAfterResolve = null;
+
+    function App() {
+      const id = useId();
+      if (idOnFirstAttempt === null) {
+        idOnFirstAttempt = id;
+      } else {
+        idAfterResolve = id;
+      }
+      const promise = useMemo(() => getAsyncText('Id'), []);
+      return <Text text={use(promise) + id} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<App />)));
+    assertLog(['Async text requested [Id]', 'Loading...']);
+    expect(idOnFirstAttempt).not.toBe(null);
+
+    await act(() => resolveTextRequests('Id'));
+    assertLog(['Id' + idOnFirstAttempt]);
+    expect(idAfterResolve).toBe(idOnFirstAttempt);
+    expect(root).toMatchRenderedOutput('Id' + idOnFirstAttempt);
+  });
+
+  // @gate enableSuspendedMountHookReuse
+  it('reuses useRef across a suspended mount', async () => {
+    const useRef = React.useRef;
+    let refOnFirstAttempt = null;
+    let refAfterResolve = null;
+
+    function App() {
+      const ref = useRef(null);
+      if (refOnFirstAttempt === null) {
+        refOnFirstAttempt = ref;
+        ref.current = 'from-suspend';
+      } else {
+        refAfterResolve = ref;
+      }
+      const promise = useMemo(() => getAsyncText('Ref'), []);
+      return <Text text={use(promise) + ':' + ref.current} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<App />)));
+    assertLog(['Async text requested [Ref]', 'Loading...']);
+
+    await act(() => resolveTextRequests('Ref'));
+    assertLog(['Ref:from-suspend']);
+    expect(refAfterResolve).toBe(refOnFirstAttempt);
+    expect(root).toMatchRenderedOutput('Ref:from-suspend');
+  });
 });

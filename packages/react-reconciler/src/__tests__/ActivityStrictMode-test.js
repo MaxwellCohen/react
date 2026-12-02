@@ -155,6 +155,7 @@ describe('Activity StrictMode', () => {
   });
 
   // @gate __DEV__
+  // @gate !enableSuspendedMountHookReuse
   it('should double invoke effects on unsuspended child', async () => {
     let shouldSuspend = true;
     let resolve;

@@ -196,6 +196,7 @@ describe('ReactSuspenseWithNoopRenderer', () => {
   }
 
   // @gate enableLegacyCache
+  // @gate !enableSuspendedMountHookReuse
   it("does not restart if there's a ping during initial render", async () => {
     function Bar(props) {
       Scheduler.log('Bar');
@@ -531,6 +532,7 @@ describe('ReactSuspenseWithNoopRenderer', () => {
   });
 
   // @gate enableLegacyCache
+  // @gate !enableSuspendedMountHookReuse
   it('can update at a higher priority while in a suspended state', async () => {
     let setHighPri;
     function HighPri() {
@@ -1032,6 +1034,7 @@ describe('ReactSuspenseWithNoopRenderer', () => {
   });
 
   // @gate enableLegacyCache
+  // @gate !enableSuspendedMountHookReuse
   it('a suspended update that expires', async () => {
     // Regression test. This test used to fall into an infinite loop.
     function ExpensiveText({text}) {

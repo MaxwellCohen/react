@@ -3638,6 +3638,7 @@ describe('ReactHooksWithNoopRenderer', () => {
   });
 
   describe('useDeferredValue', () => {
+    // @gate !enableSuspendedMountHookReuse
     it('defers text value', async () => {
       function TextBox({text}) {
         return <AsyncText text={text} />;

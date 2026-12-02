@@ -203,6 +203,11 @@ export function commitShowHideSuspenseBoundary(node: Fiber, isHidden: boolean) {
 export function commitShowHideHostInstance(node: Fiber, isHidden: boolean) {
   try {
     const instance = node.stateNode;
+    if (instance === null) {
+      // Incomplete mounts (e.g. preserved under a suspended Offscreen) have no
+      // instance yet; skipping avoids hideInstance(null) crashes.
+      return;
+    }
     if (isHidden) {
       if (__DEV__) {
         runWithFiberInDEV(node, hideInstance, instance);
@@ -214,11 +219,11 @@ export function commitShowHideHostInstance(node: Fiber, isHidden: boolean) {
         runWithFiberInDEV(
           node,
           unhideInstance,
-          node.stateNode,
+          instance,
           node.memoizedProps,
         );
       } else {
-        unhideInstance(node.stateNode, node.memoizedProps);
+        unhideInstance(instance, node.memoizedProps);
       }
     }
   } catch (error) {
@@ -229,6 +234,9 @@ export function commitShowHideHostInstance(node: Fiber, isHidden: boolean) {
 export function commitShowHideHostTextInstance(node: Fiber, isHidden: boolean) {
   try {
     const instance = node.stateNode;
+    if (instance === null) {
+      return;
+    }
     if (isHidden) {
       if (__DEV__) {
         runWithFiberInDEV(node, hideTextInstance, instance);

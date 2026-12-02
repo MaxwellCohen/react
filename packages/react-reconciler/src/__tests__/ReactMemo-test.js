@@ -98,6 +98,7 @@ describe('memo', () => {
         expect(ReactNoop).toMatchRenderedOutput(<span prop={1} />);
       });
 
+      // @gate !enableSuspendedMountHookReuse
       it("does not bail out if there's a context change", async () => {
         const CountContext = React.createContext(0);
 

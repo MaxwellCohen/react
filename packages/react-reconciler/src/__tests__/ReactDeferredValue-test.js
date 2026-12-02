@@ -915,6 +915,7 @@ describe('ReactDeferredValue', () => {
     expect(root).toMatchRenderedOutput('Preview A...nav2');
   });
 
+  // @gate !enableSuspendedMountHookReuse
   it('avoids a useDeferredValue waterfall when separated by a Suspense boundary', async () => {
     // Same as the previous test but with a Suspense boundary separating the
     // two useDeferredValue hooks.

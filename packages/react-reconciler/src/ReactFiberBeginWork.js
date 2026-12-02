@@ -104,6 +104,7 @@ import {
   ViewTransitionNamedStatic,
   ViewTransitionNamedMount,
   LayoutStatic,
+  Incomplete,
 } from './ReactFiberFlags';
 import {
   disableLegacyContext,
@@ -2375,15 +2376,37 @@ function updateSuspenseComponent(
         previousPrimaryFragment.tag === OffscreenComponent &&
         previousPrimaryFragment.child !== null
       ) {
-        // Move the suspended child fibers onto the new hidden Offscreen so
-        // their hooks survive. The Offscreen fiber itself is a fresh mount.
+        // Move only fibers that were part of the suspended render (Incomplete)
+        // onto the new hidden Offscreen so their hooks survive. Never-begun
+        // siblings (e.g. nested Suspense not yet visited) stay dropped — they
+        // have no child fibers and would crash on the next pass.
         const primaryChildFragment: Fiber = workInProgress.child as any;
-        primaryChildFragment.child = previousPrimaryFragment.child;
-        let child: Fiber | null = primaryChildFragment.child;
+        let child: Fiber | null = previousPrimaryFragment.child;
+        previousPrimaryFragment.child = null;
+        let head: Fiber | null = null;
+        let tail: Fiber | null = null;
         while (child !== null) {
-          child.return = primaryChildFragment;
-          child = child.sibling;
+          const nextSibling = child.sibling;
+          child.sibling = null;
+          if (shouldPreserveSuspendedMountFiber(child)) {
+            child.return = primaryChildFragment;
+            if (head === null) {
+              head = child;
+            } else {
+              // $FlowFixMe[incompatible-use]
+              tail.sibling = child;
+            }
+            tail = child;
+          } else {
+            child.return = null;
+          }
+          child = nextSibling;
         }
+        primaryChildFragment.child = head;
+        // Incomplete hosts never got a stateNode. Lift preservable children and
+        // drop the host so commit does not place/hide a null instance. Retry
+        // remounts hosts; function-component hooks stay on the lifted fiber.
+        pruneIncompleteHostsPreservingHooks(primaryChildFragment);
       }
       const primaryChildFragment: Fiber = workInProgress.child as any;
       primaryChildFragment.memoizedState =
@@ -2581,6 +2604,98 @@ function mountSuspensePrimaryChildren(
   primaryChildFragment.return = workInProgress;
   workInProgress.child = primaryChildFragment;
   return primaryChildFragment;
+}
+
+// Keep fibers that may hold hook state from the suspended attempt (and host
+// ancestors so we can lift those components out). Lazy/class remount fresh.
+function shouldPreserveSuspendedMountFiber(fiber: Fiber): boolean {
+  if ((fiber.flags & Incomplete) === NoFlags) {
+    return false;
+  }
+  switch (fiber.tag) {
+    case LazyComponent:
+    case ClassComponent:
+    case SuspenseComponent:
+    case SuspenseListComponent:
+    case ActivityComponent:
+      // These need a fresh mount after fallback; preserving them corrupts retry.
+      return false;
+    default:
+      return true;
+  }
+}
+
+// Incomplete hosts never got a stateNode. Lift preservable children up and drop
+// the host so hide/place-on-commit does not touch a null instance.
+function pruneIncompleteHostsPreservingHooks(fiber: Fiber): void {
+  let child = fiber.child;
+  let previous: Fiber | null = null;
+  while (child !== null) {
+    const nextSibling = child.sibling;
+    const isIncompleteHost =
+      child.stateNode === null &&
+      (child.tag === HostComponent ||
+        child.tag === HostText ||
+        child.tag === HostPortal ||
+        child.tag === HostHoistable ||
+        child.tag === HostSingleton);
+    if (isIncompleteHost) {
+      let grand = child.child;
+      child.child = null;
+      child.sibling = null;
+      child.return = null;
+      let firstKept: Fiber | null = null;
+      let lastKept: Fiber | null = null;
+      while (grand !== null) {
+        const nextGrand = grand.sibling;
+        grand.sibling = null;
+        if (shouldPreserveSuspendedMountFiber(grand)) {
+          grand.return = fiber;
+          if (firstKept === null) {
+            firstKept = grand;
+          } else {
+            // $FlowFixMe[incompatible-use]
+            lastKept.sibling = grand;
+          }
+          lastKept = grand;
+        } else {
+          grand.return = null;
+        }
+        grand = nextGrand;
+      }
+      if (firstKept === null) {
+        if (previous === null) {
+          fiber.child = nextSibling;
+        } else {
+          previous.sibling = nextSibling;
+        }
+        child = nextSibling;
+        continue;
+      }
+      if (previous === null) {
+        fiber.child = firstKept;
+      } else {
+        previous.sibling = firstKept;
+      }
+      // $FlowFixMe[incompatible-use]
+      lastKept.sibling = nextSibling;
+      child = firstKept;
+      continue;
+    }
+    if (shouldPreserveSuspendedMountFiber(child)) {
+      pruneIncompleteHostsPreservingHooks(child);
+      previous = child;
+    } else {
+      if (previous === null) {
+        fiber.child = nextSibling;
+      } else {
+        previous.sibling = nextSibling;
+      }
+      child.sibling = null;
+      child.return = null;
+    }
+    child = nextSibling;
+  }
 }
 
 function mountSuspenseFallbackChildren(
