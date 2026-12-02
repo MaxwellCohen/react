@@ -92,6 +92,7 @@ import {
   getShellBoundary,
 } from './ReactFiberSuspenseContext';
 import shallowEqual from 'shared/shallowEqual';
+import assign from 'shared/assign';
 import {
   LayoutStatic as LayoutStaticEffect,
   Passive as PassiveEffect,
@@ -559,8 +560,11 @@ export function renderWithHooks<Props, SecondArg>(
         // cache that was cloned from the committed one has that.
         (current === null ||
           ((holder !== root || suspended.lanes === lanes) &&
-            (shallowEqual(suspended.props, props) ||
-              !shallowEqual(current.memoizedProps, props)) &&
+            (shallowEqual(suspended.props, workInProgress.pendingProps) ||
+              !shallowEqual(
+                current.memoizedProps,
+                workInProgress.pendingProps,
+              )) &&
             !checkIfContextChanged({
               lanes: NoLanes,
               firstContext: suspended.firstContext,
@@ -1013,34 +1017,27 @@ export function saveSuspendedRenders(
     ) {
       const updateQueue: FunctionComponentUpdateQueue | null =
         f.updateQueue as any;
-      const memoCache =
-        updateQueue !== null && updateQueue.memoCache != null
-          ? updateQueue.memoCache
-          : null;
-      const firstContext =
-        f.dependencies !== null ? f.dependencies.firstContext : null;
+      const entry: SuspendedRender = {
+        fiber: f,
+        lanes,
+        props: f.pendingProps,
+        firstContext:
+          f.dependencies !== null ? f.dependencies.firstContext : null,
+        memoizedState: f.memoizedState,
+        memoCache:
+          updateQueue !== null && updateQueue.memoCache != null
+            ? updateQueue.memoCache
+            : null,
+      };
       // Replace what an earlier render saved for this position.
       const suspended = findSuspendedRender(holder, root, f, lanes);
       if (suspended !== null) {
-        suspended.fiber = f;
-        suspended.lanes = lanes;
-        suspended.props = f.pendingProps;
-        suspended.firstContext = firstContext;
-        suspended.memoizedState = f.memoizedState;
-        suspended.memoCache = memoCache;
+        assign(suspended, entry);
       } else {
         const renders =
           holder._suspendedRenders || (holder._suspendedRenders = new Map());
         const hash = getPositionHash(f);
         const bucket = renders.get(hash);
-        const entry = {
-          fiber: f,
-          lanes,
-          props: f.pendingProps,
-          firstContext,
-          memoizedState: f.memoizedState,
-          memoCache,
-        };
         if (bucket === undefined) {
           renders.set(hash, [entry]);
         } else {
