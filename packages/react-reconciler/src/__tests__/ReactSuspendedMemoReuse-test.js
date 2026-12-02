@@ -1752,4 +1752,60 @@ describe('ReactSuspendedMemoReuse', () => {
     assertLog(['B']);
     expect(root).toMatchRenderedOutput('B');
   });
+
+  // ---------------------------------------------------------------------------
+  // Keys
+  // ---------------------------------------------------------------------------
+
+  // @gate enableSuspendedMemoReuse
+  it('a keyed item that moves while suspended does not request again', async () => {
+    function List({ids}) {
+      return ids.map(id => <AsyncText key={id} text={id} />);
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<List ids={['A', 'B']} />)));
+    assertLog([
+      'Async text requested [A]',
+      'Loading...',
+      'Async text requested [B]',
+    ]);
+
+    await act(() => root.render(boundary(<List ids={['X', 'A', 'B']} />)));
+    assertLog(['Async text requested [X]', 'Loading...']);
+
+    await act(() => {
+      resolveTextRequests('A');
+      resolveTextRequests('B');
+      resolveTextRequests('X');
+    });
+    assertLog(['X', 'A', 'B']);
+    expect(root).toMatchRenderedOutput('XAB');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('siblings with different keys keep their own renders when they swap places', async () => {
+    function Item({id}) {
+      const p = useMemo(() => getAsyncText(id), [id]);
+      return <Text text={use(p)} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() =>
+      root.render(boundary([<Item key="a" id="1" />, <Item key="b" id="2" />])),
+    );
+    assertLog([
+      'Async text requested [1]',
+      'Loading...',
+      'Async text requested [2]',
+    ]);
+    await act(() =>
+      root.render(boundary([<Item key="b" id="2" />, <Item key="a" id="1" />])),
+    );
+    assertLog(['Loading...']);
+    await act(() => {
+      resolveTextRequests('1');
+      resolveTextRequests('2');
+    });
+    assertLog(['2', '1']);
+    expect(root).toMatchRenderedOutput('21');
+  });
 });

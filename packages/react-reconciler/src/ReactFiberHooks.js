@@ -1220,14 +1220,27 @@ function hasSameState(suspendedHook: Hook | null, current: Fiber): boolean {
   return true;
 }
 
-// Suspended renders are grouped by the indices of the fibers above them, so
+function getIndexOrKeyHash(fiber: Fiber): number {
+  const key = fiber.key;
+  if (key === null) {
+    return fiber.index + 1;
+  }
+  let hash = 7;
+  for (let i = 0; i < key.length; i++) {
+    hash = (Math.imul(hash, 31) + key.charCodeAt(i)) | 0;
+  }
+  return hash;
+}
+
+// Suspended renders are grouped by the indices or keys of the fibers above them, so
 // that finding one does not get slower as more of them are saved.
 function getPositionHash(fiber: Fiber): number {
   let hash = 0;
   let power = 1;
   for (let f: Fiber | null = fiber; f !== null; f = f.return) {
     // The 1 makes the depth count, for fibers that are all first children.
-    hash = (hash + Math.imul(f.index + 1, power)) | 0;
+    // A keyed fiber is at the same position when it moves to another index.
+    hash = (hash + Math.imul(getIndexOrKeyHash(f), power)) | 0;
     power = Math.imul(power, 31);
   }
   return hash;
@@ -1343,7 +1356,8 @@ function isInsideBoundary(fiber: Fiber, boundary: Fiber): boolean {
 }
 
 // Whether two fibers are at the same position in the tree. Fibers that were
-// never committed are compared by tag, type, key and index, up to an ancestor
+// never committed are compared by tag, type and key, and by index unless they
+// are keyed, up to an ancestor
 // that both renders share.
 function isSamePosition(a: Fiber, b: Fiber): boolean {
   while (a !== b && a.alternate !== b) {
@@ -1351,7 +1365,7 @@ function isSamePosition(a: Fiber, b: Fiber): boolean {
       a.tag !== b.tag ||
       a.elementType !== b.elementType ||
       a.key !== b.key ||
-      a.index !== b.index ||
+      (a.key === null && a.index !== b.index) ||
       a.return === null ||
       b.return === null
     ) {
