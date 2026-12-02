@@ -584,7 +584,12 @@ describe('useMemoCache()', () => {
     await act(() => setInput('hi!'));
 
     // Once the input has updated, we go back to rendering the transition.
-    if (gate(flags => flags.enableNoCloningMemoCache)) {
+    if (
+      gate(
+        flags =>
+          flags.enableNoCloningMemoCache || flags.enableSuspendedMemoReuse,
+      )
+    ) {
       // We did not have process the first chunk again. We reused the
       // computation from the earlier attempt.
       assertLog(['Suspend! [chunkB]']);
@@ -603,7 +608,12 @@ describe('useMemoCache()', () => {
 
     // Finish loading the data.
     await act(() => updatedChunkB.resolve('B2'));
-    if (gate(flags => flags.enableNoCloningMemoCache)) {
+    if (
+      gate(
+        flags =>
+          flags.enableNoCloningMemoCache || flags.enableSuspendedMemoReuse,
+      )
+    ) {
       // We did not have process the first chunk again. We reused the
       // computation from the earlier attempt.
       assertLog([]);
@@ -612,7 +622,7 @@ describe('useMemoCache()', () => {
       // must process the first chunk again.
       //
       // That's three total times we've processed the first chunk, compared to
-      // just once when enableNoCloningMemoCache is on.
+      // just once when enableNoCloningMemoCache or enableSuspendedMemoReuse is on.
       assertLog(['Some expensive processing... [A2]']);
     }
     expect(root).toMatchRenderedOutput(
