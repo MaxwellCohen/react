@@ -24,6 +24,7 @@ let useState;
 let useId;
 let use;
 let Suspense;
+let Activity;
 let c;
 
 // When a component suspends, the next render of it starts from the hooks of
@@ -58,6 +59,7 @@ describe('ReactDOMSuspendedMemoReuse', () => {
     useId = React.useId;
     use = React.use;
     Suspense = React.Suspense;
+    Activity = React.Activity;
   });
 
   afterEach(() => {
@@ -142,6 +144,34 @@ describe('ReactDOMSuspendedMemoReuse', () => {
     expect(container.querySelector('button')).toBe(button);
     await act(() => button.click());
     expect(clicks).toEqual(['a']);
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('hydrates a hidden Activity that suspends on a promise from useMemo', async () => {
+    const data = setupData();
+    function Child({id}) {
+      const p = useMemo(() => data.fetch(id), [id]);
+      return <span>{'value ' + use(p)}</span>;
+    }
+    function App({mode}) {
+      return (
+        <Activity mode={mode}>
+          <Child id="a" />
+        </Activity>
+      );
+    }
+    serverRender(<App mode="hidden" />);
+
+    data.isServer = false;
+    let root;
+    await act(() => {
+      root = ReactDOMClient.hydrateRoot(container, <App mode="hidden" />);
+    });
+    expect(data.requests).toEqual(['a']);
+    await data.resolveAll();
+    await act(() => root.render(<App mode="visible" />));
+    expect(data.requests).toEqual(['a']);
+    expect(container.textContent).toBe('value a');
   });
 
   // @gate enableSuspendedMemoReuse

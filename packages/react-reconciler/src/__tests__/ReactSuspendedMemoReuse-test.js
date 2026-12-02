@@ -23,6 +23,7 @@ let useEffect;
 let useLayoutEffect;
 let useDeferredValue;
 let Suspense;
+let Activity;
 let StrictMode;
 let startTransition;
 let pendingTextRequests;
@@ -51,6 +52,7 @@ describe('ReactSuspendedMemoReuse', () => {
     useLayoutEffect = React.useLayoutEffect;
     useDeferredValue = React.useDeferredValue;
     Suspense = React.Suspense;
+    Activity = React.Activity;
     StrictMode = React.StrictMode;
     startTransition = React.startTransition;
 
@@ -1516,5 +1518,217 @@ describe('ReactSuspendedMemoReuse', () => {
     await act(() => root.render(boundary(<App />)));
     assertLog(['A']);
     expect(root).toMatchRenderedOutput('A');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Activity
+  // ---------------------------------------------------------------------------
+
+  function activity(mode, children) {
+    return <Activity mode={mode}>{children}</Activity>;
+  }
+
+  // @gate enableSuspendedMemoReuse
+  it('a hidden Activity requests once while it prerenders', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(activity('hidden', <AsyncText text="A" />)));
+    assertLog(['Async text requested [A]']);
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+
+    await act(() => root.render(activity('visible', <AsyncText text="A" />)));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('showing an Activity after its prerender resolved does not request again', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(activity('hidden', <AsyncText text="A" />)));
+    assertLog(['Async text requested [A]']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+
+    await act(() => root.render(activity('visible', <AsyncText text="A" />)));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('showing an Activity while its prerender is pending does not request again', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(activity('hidden', <AsyncText text="A" />)));
+    assertLog(['Async text requested [A]']);
+
+    await act(() => root.render(activity('visible', <AsyncText text="A" />)));
+    assertLog([]);
+    expect(root).toMatchRenderedOutput(null);
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('showing an Activity with a setState while its prerender is pending does not request again', async () => {
+    let setVisible;
+    function App() {
+      const [visible, set] = useState(false);
+      setVisible = set;
+      return activity(visible ? 'visible' : 'hidden', <AsyncText text="A" />);
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<App />));
+    assertLog(['Async text requested [A]']);
+
+    await act(() => setVisible(true));
+    assertLog([]);
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('hiding, changing the id and showing an Activity requests once per id', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() =>
+      root.render(activity('visible', boundary(<AsyncText text="A" />))),
+    );
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+
+    await act(() =>
+      root.render(activity('hidden', boundary(<AsyncText text="B" />))),
+    );
+    assertLog(['Async text requested [B]', 'Loading...']);
+
+    await act(() =>
+      root.render(activity('visible', boundary(<AsyncText text="B" />))),
+    );
+    assertLog(['Loading...']);
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B']);
+    expect(root).toMatchRenderedOutput('B');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('hiding, changing the id and showing an Activity without a boundary requests once per id', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(activity('visible', <AsyncText text="A" />)));
+    assertLog(['Async text requested [A]']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+
+    await act(() => root.render(activity('hidden', <AsyncText text="B" />)));
+    assertLog(['Async text requested [B]']);
+
+    await act(() => root.render(activity('visible', <AsyncText text="B" />)));
+    assertLog([]);
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B']);
+    expect(root).toMatchRenderedOutput('B');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('an Activity removed while suspended does not leak its renders', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(activity('hidden', <AsyncText text="A" />)));
+    assertLog(['Async text requested [A]']);
+
+    await act(() => root.render(null));
+    assertLog([]);
+
+    await act(() => root.render(activity('hidden', <AsyncText text="A" />)));
+    assertLog(['Async text requested [A]']);
+
+    // The new Activity requests once. Nothing is left from the removed one.
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+    await act(() => root.render(activity('visible', <AsyncText text="A" />)));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('a hidden Activity with a boundary inside requests once', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() =>
+      root.render(activity('hidden', boundary(<AsyncText text="A" />))),
+    );
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+
+    await act(() =>
+      root.render(activity('visible', boundary(<AsyncText text="A" />))),
+    );
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('nested hidden Activities request once', async () => {
+    const tree = mode =>
+      activity('hidden', activity(mode, <AsyncText text="A" />));
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(tree('hidden')));
+    assertLog(['Async text requested [A]']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+
+    await act(() =>
+      root.render(
+        activity('visible', activity('visible', <AsyncText text="A" />)),
+      ),
+    );
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('a hidden Activity requests once in StrictMode', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() =>
+      root.render(
+        <StrictMode>{activity('hidden', <AsyncText text="A" />)}</StrictMode>,
+      ),
+    );
+    assertLog(['Async text requested [A]']);
+    await act(() =>
+      root.render(
+        <StrictMode>{activity('visible', <AsyncText text="A" />)}</StrictMode>,
+      ),
+    );
+    assertLog([]);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('urgent and Transition updates in a visible Activity without a boundary still work', async () => {
+    let setText;
+    function App() {
+      const [text, set] = useState('A');
+      setText = set;
+      return activity('visible', <AsyncText text={text} />);
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => startTransition(() => root.render(<App />)));
+    assertLog(['Async text requested [A]']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+
+    await act(() => startTransition(() => setText('B')));
+    assertLog(['Async text requested [B]']);
+    expect(root).toMatchRenderedOutput('A');
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B']);
+    expect(root).toMatchRenderedOutput('B');
   });
 });

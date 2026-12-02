@@ -86,6 +86,7 @@ import {
   SimpleMemoComponent,
   SuspenseComponent,
   OffscreenComponent,
+  ActivityComponent,
 } from './ReactWorkTags';
 import type {OffscreenInstance} from './ReactFiberOffscreenComponent';
 import type {SuspenseState} from './ReactFiberSuspenseComponent';
@@ -553,7 +554,7 @@ export function renderWithHooks<Props, SecondArg>(
     const root: FiberRoot = getWorkInProgressRoot() as any;
     const holder = getSuspendedRendersHolder(root);
     const lanes = getWorkInProgressRootRenderLanes();
-    const suspended =
+    let suspended =
       holder._suspendedRenders != null
         ? findSuspendedRender(
             holder,
@@ -564,6 +565,36 @@ export function renderWithHooks<Props, SecondArg>(
             false,
           )
         : null;
+    if (suspended === null) {
+      // Content that was hidden when it suspended keeps its renders on the
+      // instance of its Offscreen, also after it becomes visible.
+      for (let f = workInProgress.return; f !== null; f = f.return) {
+        if (
+          f.tag === OffscreenComponent &&
+          f.return !== null &&
+          f.return.tag === ActivityComponent
+        ) {
+          const instance: OffscreenInstance | null = f.stateNode;
+          if (
+            instance !== null &&
+            instance !== holder &&
+            instance._suspendedRenders != null
+          ) {
+            suspended = findSuspendedRender(
+              instance,
+              root,
+              workInProgress,
+              lanes,
+              getPositionHash(workInProgress),
+              false,
+            );
+            if (suspended !== null) {
+              break;
+            }
+          }
+        }
+      }
+    }
     if (suspended !== null) {
       nextReusableHook = suspended.memoizedState;
       const memoCache = suspended.memoCache;
@@ -1014,7 +1045,7 @@ export function saveSuspendedRenders(
   const holder = getSuspendedRendersHolder(root);
   // Above a boundary that keeps showing its fallback, everything completes.
   // Otherwise the whole render may be thrown away, so save up to the root.
-  const boundary = getFallbackBoundary();
+  const boundary = getFallbackBoundary() || getHiddenOffscreen();
   for (
     let f: Fiber | null = sourceFiber;
     f !== null && f !== boundary;
@@ -1178,6 +1209,8 @@ function getPositionHash(fiber: Fiber): number {
 // Where suspended renders are saved, and looked for, at this point in the tree.
 // Inside a boundary that is showing its fallback, that is the instance of the
 // boundary's hidden content, which is released when the content commits.
+// Inside hidden content that is not in such a boundary, such as an Activity,
+// it is the instance of that Offscreen, released when it commits visible.
 // Everywhere else it is the root, because the render in progress may never
 // commit, and that is released when the lanes of that render commit.
 // A boundary that is hydrating keeps them on its SuspenseState, which carries
@@ -1187,12 +1220,28 @@ function getSuspendedRendersHolder(
 ): OffscreenInstance | FiberRoot | SuspenseState {
   const boundary = getFallbackBoundary();
   if (boundary === null) {
-    return root;
+    const hidden = getHiddenOffscreen();
+    return hidden !== null ? hidden.stateNode : root;
   }
   const state: SuspenseState | null = boundary.memoizedState;
   return state !== null && state.dehydrated !== null
     ? state
     : (boundary.child as any).stateNode;
+}
+
+// The outermost hidden Offscreen that is being rendered, such as the content of
+// a hidden Activity. If it suspends it is not committed, and its content is
+// rendered again when it resolves or when it becomes visible.
+function getHiddenOffscreen(): Fiber | null {
+  const shell = getShellBoundary();
+  return shell !== null &&
+    shell.tag === OffscreenComponent &&
+    shell.return !== null &&
+    shell.return.tag === ActivityComponent &&
+    shell.memoizedState !== null &&
+    shell.stateNode !== null
+    ? shell
+    : null;
 }
 
 // The nearest boundary whose fallback is on screen or that is hydrating, or
