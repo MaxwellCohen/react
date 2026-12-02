@@ -676,13 +676,14 @@ export function listenToFormSubmissionsForReplaying() {
 // the browser leaves each patch in the document as an inert <template for>, and reveals
 // can be batched behind the same throttle as $RC.
 //
-// Patches are not announced by a script. They are appended to the element the stream
-// is written to, which $RP() observes. The server ends each group of patches with an
-// empty comment (the sentinel): everything before it has been parsed completely. Each
-// patch is then queued on $RB for $RV, the reveal of the script path, with the start
-// marker in the place of the <template id="B:n"> and the template content in the place
-// of the hidden segment. The server writes <script>$RP()</script> instead of the
-// sentinel when a group needs a helper that this script defines first.
+// The server ends each group of patches with <script>$RP()</script>: everything before
+// it has been parsed completely. Each patch is then queued on $RB for $RV, the reveal
+// of the script path, with the start marker in the place of the <template id="B:n">
+// and the template content in the place of the hidden segment.
+//
+// The external runtime can not be called by the stream. It observes the element the
+// stream is appended to instead ($RP there is observeDeclarativeBoundaries), and the
+// server ends each group with an empty comment (the sentinel).
 //
 // Content in SVG or MathML is written as <template data-rpf="B:n"> with the content
 // inside an <svg> or <math> wrapper, which makes the parser create it in the right
@@ -691,7 +692,9 @@ export function listenToFormSubmissionsForReplaying() {
 // id → start marker, or null once the boundary was patched or errored. An id that is
 // not in here was never a boundary of React.
 const declarativeMarkers = new Map();
-// Observes the element that the stream is appended to.
+// The script of the last $RP() call: the end of the group before this one.
+let declarativeLastCall;
+// Observes the element that the stream is appended to (external runtime).
 let declarativeObserver;
 // The patches that were parsed, or are being parsed, since the last sentinel.
 const declarativePatches = [];
@@ -831,7 +834,7 @@ function collectDeclarativePatches(nodes, parsing) {
   nodes.forEach(node => {
     if (node.data === '') {
       // The sentinel. The parser does not create any other node with empty data.
-      queueDeclarativePatches();
+      queueDeclarativePatches(declarativePatches.splice(0));
     } else if (node.nodeName === 'TEMPLATE') {
       // Any template may be a patch. queueDeclarativePatch tells. The
       // <template data-rcr> of a boundary that errored on the server is not one:
@@ -849,9 +852,8 @@ function collectDeclarativeRecords(records) {
   });
 }
 
-// Queues every collected patch.
-function queueDeclarativePatches() {
-  const patches = declarativePatches.splice(0);
+// Queues patches that are completely parsed.
+function queueDeclarativePatches(patches) {
   const queue = () => {
     patches.forEach(queueDeclarativePatch);
   };
@@ -866,23 +868,7 @@ function queueDeclarativePatches() {
   }
 }
 
-// $RP. The first call sets up, with the element the stream is appended to when that
-// is not the parent of the running script (the external runtime). A later call is
-// written after a group of patches in the place of the sentinel.
-export function patchDeclarativeBoundaries(root) {
-  if (declarativeObserver) {
-    collectDeclarativeRecords(declarativeObserver.takeRecords());
-    queueDeclarativePatches();
-    return;
-  }
-  const script = declarativeDocument.currentScript;
-  root = root || (script && script.parentNode) || declarativeDocument.body;
-  collectDeclarativeMarkers(declarativeDocument);
-  declarativeObserver = new MutationObserver(collectDeclarativeRecords);
-  declarativeObserver.observe(root, {childList: true});
-  // Patches that were parsed before this ran. A copy, because queueing a patch
-  // removes its template.
-  collectDeclarativePatches(Array.from(root.childNodes));
+function trackDeclarativeShellTime() {
   if (!window['$RT']) {
     // Track the paint time of the shell, like markShellTime does for $RC. Revealing
     // nothing sets it.
@@ -890,6 +876,47 @@ export function patchDeclarativeBoundaries(root) {
       window['$RV']([]);
     });
   }
+}
+
+// $RP of the inline runtime. The server calls it after the shell, and after every
+// group of patches.
+export function patchDeclarativeBoundaries() {
+  const script = declarativeDocument.currentScript;
+  if (!declarativeLastCall) {
+    // Before any patch is parsed, when this is the call after the shell.
+    collectDeclarativeMarkers(declarativeDocument);
+    trackDeclarativeShellTime();
+  }
+  // A script only runs once everything before it has been parsed, so the templates
+  // between the last call and this one are complete. Something else may have added
+  // nodes in between. A stylesheet in front of a patch has loaded or failed by now,
+  // because the parser waits for it before it runs a script.
+  const patches = [];
+  let node = script;
+  while ((node = node.previousSibling) && node !== declarativeLastCall) {
+    if (node.nodeName === 'TEMPLATE') {
+      // In the order they were written: a parent before its child.
+      patches.unshift(node);
+    }
+  }
+  declarativeLastCall = script;
+  queueDeclarativePatches(patches);
+}
+
+// $RP of the external runtime. Called once, with the element the stream is appended
+// to.
+export function observeDeclarativeBoundaries(root) {
+  if (declarativeObserver) {
+    return;
+  }
+  root = root || declarativeDocument.body;
+  collectDeclarativeMarkers(declarativeDocument);
+  declarativeObserver = new MutationObserver(collectDeclarativeRecords);
+  declarativeObserver.observe(root, {childList: true});
+  // Patches that were parsed before this ran. A copy, because queueing a patch
+  // removes its template.
+  collectDeclarativePatches(Array.from(root.childNodes));
+  trackDeclarativeShellTime();
   declarativeDocument.addEventListener('DOMContentLoaded', () => {
     // Nothing is still being parsed, and nothing else is coming. Patches that ended
     // up somewhere else in the document are found here too.
@@ -897,7 +924,7 @@ export function patchDeclarativeBoundaries(root) {
     // One that was already collected is collected twice. The second time finds its
     // boundary taken and does nothing. Any other template is skipped by its id.
     collectDeclarativePatches(declarativeDocument.querySelectorAll('template'));
-    queueDeclarativePatches();
+    queueDeclarativePatches(declarativePatches.splice(0));
   });
 }
 
@@ -983,6 +1010,8 @@ export function hoistDeclarativePatchStyles(nodes, queue) {
         const applied = node['sheet'] ? node : null;
         if (applied) {
           inserted = node.cloneNode();
+          // Not taken again by a later group while the copy loads.
+          node.removeAttribute('data-precedence');
         }
         sheetLoading = trackDeclarativeSheet(inserted, applied);
       }

@@ -120,11 +120,11 @@ describe('ReactDOMFizzServer declarative patching resume', () => {
     expect(resumeOut).toContain(
       '<template for="B:0"><p>content</p></template>',
     );
-    // $RP was set up by the prelude. The resumed patches only need their sentinel.
+    // $RP was set up by the prelude. The resumed patches only need the call.
     expect(occurrences(prelude, '$RP()</script>')).toBe(1);
     expect(occurrences(prelude + resumeOut, '$RP=')).toBe(1);
-    expect(resumeOut).toContain('</template><!---->');
-    expect(resumeOut).not.toContain('<script');
+    expect(resumeOut).toContain('</template><script>$RP()</script>');
+    expect(occurrences(resumeOut, '<script')).toBe(1);
     expect(resumeOut).not.toContain('$RC(');
     expect(resumeOut).not.toContain('<div hidden id="S:');
   });
@@ -150,7 +150,7 @@ describe('ReactDOMFizzServer declarative patching resume', () => {
     expect(prelude).toContain('<?start name="B:0">loading<?end>');
     expect(prelude).not.toContain('static');
     expect(resumeOut).toBe(
-      '<template for="B:0"><section><h1>static</h1><p>dynamic</p></section></template><!---->',
+      '<template for="B:0"><section><h1>static</h1><p>dynamic</p></section></template><script>$RP()</script>',
     );
   });
 
@@ -180,7 +180,7 @@ describe('ReactDOMFizzServer declarative patching resume', () => {
     expect(prelude).toContain('<?start name="B:0">loading<?end>');
     expect(prelude).not.toContain('loading inner');
     expect(resumeOut).toBe(
-      '<template for="B:0"><section><p>first</p><!--$--><p>inner</p><!--/$--><p>last</p></section></template><!---->',
+      '<template for="B:0"><section><p>first</p><!--$--><p>inner</p><!--/$--><p>last</p></section></template><script>$RP()</script>',
     );
   });
 
@@ -207,7 +207,7 @@ describe('ReactDOMFizzServer declarative patching resume', () => {
     expect(prelude).toContain('<?start name="B:0">loading inner<?end>');
     expect(prelude).not.toContain('inner static');
     expect(resumeOut).toBe(
-      '<template for="B:0"><b>inner static</b><p>inner</p></template><!---->',
+      '<template for="B:0"><b>inner static</b><p>inner</p></template><script>$RP()</script>',
     );
   });
 

@@ -4623,8 +4623,7 @@ function writeShellTimeInstruction(
   }
   if (enableFizzDeclarativePatching && renderState.declarativePatching) {
     // $RP() takes the <?start> ranges away from the parser (so that reveals can be
-    // batched), observes the patches that follow and tracks the paint time of the
-    // shell.
+    // batched) and tracks the paint time of the shell.
     if ((resumableState.instructions & SentMarkShellTime) !== NothingSent) {
       return true;
     }
@@ -5006,12 +5005,11 @@ const patchDeclarativeStyleHoistFunction = stringToChunk(
 );
 // An empty comment. Everything before it has been parsed completely.
 const patchDeclarativeSentinel = stringToPrecomputedChunk('<!---->');
-const patchDeclarativeSeparator = stringToPrecomputedChunk(';');
 
-// Ends a group of <template for> patches. The $RP runtime observes the patches
-// themselves, so most groups end with a sentinel and need no script (and no nonce).
-// A group ends with a script that calls $RP() instead when that script has to define
-// a helper that the group needs first.
+// Ends a group of <template for> patches: everything before it has been parsed
+// completely. With the inline runtime that is a script that calls $RP(), after it
+// has defined the helpers that the group is the first to need. The external runtime
+// can not be called by the stream. It observes the patches and is given a sentinel.
 export function writeDeclarativePatchSentinel(
   destination: Destination,
   resumableState: ResumableState,
@@ -5031,22 +5029,17 @@ export function writeDeclarativePatchSentinel(
     (instructions & NeedUpgradeToViewTransitions) !== NothingSent &&
     (instructions & SentUpgradeToViewTransitions) === NothingSent;
   renderState.needDeclarativeStyleHoist = false;
-  if (
-    !scriptFormat ||
-    !(needFunction || needStyleHoist || needViewTransitions)
-  ) {
-    // The external runtime has every helper, and can not run an inline script.
+  if (!scriptFormat) {
+    // The external runtime has every helper.
     return writeChunkAndReturn(destination, patchDeclarativeSentinel);
   }
   writeChunk(destination, renderState.startInlineScript);
   writeChunk(destination, endOfStartTag);
   if (needFunction) {
     // The shell did not set up $RP (it was flushed by a prerender without this
-    // instruction). The first call sets up, the one below queues the group.
+    // instruction). The call below sets up too.
     resumableState.instructions |= SentPatchDeclarativeFunction;
     writeChunk(destination, patchDeclarativeFunction);
-    writeChunk(destination, patchDeclarativeCall);
-    writeChunk(destination, patchDeclarativeSeparator);
   }
   if (needStyleHoist) {
     resumableState.instructions |= SentPatchStyleHoistFunction;

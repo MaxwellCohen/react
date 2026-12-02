@@ -9,7 +9,7 @@ import {
   completeSegment,
   hoistDeclarativePatchStyles,
   listenToFormSubmissionsForReplaying,
-  patchDeclarativeBoundaries,
+  observeDeclarativeBoundaries,
   revealCompletedBoundaries,
   revealCompletedBoundariesWithViewTransitions,
 } from './ReactDOMFizzInstructionSetShared';
@@ -27,7 +27,7 @@ window['$RC'] = completeBoundary;
 window['$RR'] = completeBoundaryWithStyles;
 window['$RS'] = completeSegment;
 window['$RPH'] = hoistDeclarativePatchStyles;
-window['$RP'] = patchDeclarativeBoundaries;
+window['$RP'] = observeDeclarativeBoundaries;
 
 listenToFormSubmissionsForReplaying();
 
