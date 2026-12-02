@@ -48,6 +48,8 @@ const config = [
   {
     entry: 'ReactDOMFizzInlinePatchBoundaryStyles.js',
     exportName: 'hoistDeclarativePatchStyles',
+    // It has state too.
+    wrap: true,
   },
   {
     entry: 'ReactDOMFizzInlineFormReplaying.js',
