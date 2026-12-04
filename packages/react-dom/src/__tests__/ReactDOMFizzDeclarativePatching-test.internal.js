@@ -607,6 +607,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
           <style href="late-1" precedence="default">
             {'.item{color:red}'}
           </style>
+          <link rel="stylesheet" href="late.css" precedence="default" />
           <div className="item" onClick={onClick}>
             styled
           </div>
@@ -631,6 +632,10 @@ describe('ReactDOMFizzServer declarative patching', () => {
       '<template for="B:0"><style data-precedence="default"',
     );
     expect(out).toContain('$RPH=');
+    // The late stylesheet is written in front of the patch, where it stays.
+    expect(out).toContain(
+      '<link rel="stylesheet" href="late.css" data-precedence="default" blocking="render"/><template for="B:0">',
+    );
     setHTML(container, out);
     applyPatches(container);
     const node = container.querySelector('.item');
@@ -645,8 +650,9 @@ describe('ReactDOMFizzServer declarative patching', () => {
         onRecoverableError: e => errors.push(e),
       });
     });
-    // The style sits in front of the first element of the boundary. Hydration has to
-    // step over it instead of reporting a mismatch.
+    // The style sits in front of the first element of the boundary, and the stylesheet
+    // after the root. Hydration has to step over them instead of reporting a mismatch.
+    expect(container.querySelector('link[blocking="render"]')).not.toBe(null);
     expect(errors).toEqual([]);
     expect(container.querySelector('.item')).toBe(node);
     node.click();

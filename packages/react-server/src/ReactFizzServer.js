@@ -6331,6 +6331,9 @@ function hoistNestedHoistables(
       )
     ) {
       // May be inlined, and then its content is flushed in the place of its fallback.
+      // Whether it is depends on the byte budget while flushing, so this can hoist the
+      // resources of a boundary that ends up outlined. Its own patch follows in the same
+      // group and finds them already written.
       hoistHoistables(hoistableState, boundary.contentState);
       const completedSegments = boundary.completedSegments;
       if (completedSegments.length === 1) {

@@ -44,15 +44,9 @@ const config = [
     // scope so the View Transitions upgrade script (also minified to top-level
     // names) cannot overwrite them.
     wrap: true,
-    // It reads these before anything has defined them. A bare read of an
-    // undeclared global throws, and the rewrite below makes every read bare.
+    // It reads these before anything has defined them, and a bare read of an
+    // undeclared global throws.
     globals: '$RT,$RPH',
-    // It needs Map, Promise and MutationObserver, so every browser that runs it
-    // has arrow functions. Closure can only emit them together with let and const,
-    // which costs more than the arrows save, so they are rewritten below. Only
-    // valid while no function expression uses `this` or `arguments`, or is
-    // called where it is written.
-    arrows: true,
   },
   {
     entry: 'ReactDOMFizzInlinePatchBoundaryStyles.js',
@@ -70,7 +64,7 @@ const prettierConfig = require('../../.prettierrc.js');
 
 async function main() {
   const exportStatements = await Promise.all(
-    config.map(async ({entry, exportName, wrap, globals, arrows}) => {
+    config.map(async ({entry, exportName, wrap, globals}) => {
       const fullEntryPath = instructionDir + '/' + entry;
       const compiler = new ClosureCompiler({
         entry_point: fullEntryPath,
@@ -97,18 +91,7 @@ async function main() {
         });
       });
 
-      let trimmed = code.trim().replace('\n', '');
-      if (arrows) {
-        if (/\b(this|arguments)\b/.test(trimmed)) {
-          throw new Error(entry + ' can not be rewritten to arrow functions.');
-        }
-        trimmed = trimmed
-          .replace(/\bfunction\((\w+)\)\{/g, '$1=>{')
-          .replace(/\bfunction\(([^)]*)\)\{/g, '($1)=>{');
-        // Throws if the rewrite produced something that does not parse.
-        // eslint-disable-next-line no-new, no-new-func
-        new Function(trimmed);
-      }
+      const trimmed = code.trim().replace('\n', '');
       return `export const ${exportName} = ${JSON.stringify(
         (globals ? 'var ' + globals + ';' : '') +
           (wrap ? '(()=>{' + trimmed + '})();' : trimmed)

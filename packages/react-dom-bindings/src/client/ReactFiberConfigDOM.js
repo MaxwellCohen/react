@@ -4673,22 +4673,16 @@ export function isFormStateMarkerMatching(
   return markerInstance.data === FORM_STATE_IS_MATCHING;
 }
 
-// A declarative patch carries its late styles and render-blocking stylesheets inline,
-// so unlike the script path they can sit in the middle of a boundary's body instead of
-// being hoisted to <head>. They are resources owned by the hoisting logic and never a
-// host instance that a component rendered, so hydration has to step over them.
+// Without scripts, the late <style> rules of a declarative patch stay where the patch
+// put them, in the middle of the boundary, instead of being hoisted to <head>. They are
+// resources and never an instance that a component rendered, so hydration steps over
+// them. (A patch's stylesheets are written at the top level, which already skips them.)
 function isInlineStyleResource(element: Element): boolean {
-  switch (element.nodeName) {
-    case 'LINK':
-      return (
-        element.getAttribute('rel') === 'stylesheet' &&
-        element.hasAttribute('data-precedence')
-      );
-    case 'STYLE':
-      return element.hasAttribute('data-precedence');
-    default:
-      return false;
-  }
+  return (
+    element.nodeName === 'STYLE' &&
+    element.hasAttribute('data-precedence') &&
+    element.hasAttribute('data-href')
+  );
 }
 
 function getNextHydratable(node: ?Node) {
