@@ -1862,11 +1862,7 @@ function replaySuspenseBoundary(
   // The prerender wrote this boundary's pending markers with the same opt-in.
   resumedBoundary.declarative =
     enableFizzDeclarativePatching &&
-    supportsDeclarativePatching(
-      request.resumableState,
-      request.renderState,
-      task.formatContext,
-    );
+    supportsDeclarativePatching(request.renderState);
 
   const fallbackKeyPath: KeyNode = [
     keyPath[0],
@@ -4195,7 +4191,12 @@ function trackPostponedBoundary(
       boundary.rootSegmentID,
     ];
     trackedPostpones.workingMap.set(boundaryKeyPath, suspenseBoundary);
-    addToReplayParent(suspenseBoundary, boundaryKeyPath[0], trackedPostpones);
+    addToReplayParent(
+      request,
+      suspenseBoundary,
+      boundaryKeyPath[0],
+      trackedPostpones,
+    );
     return suspenseBoundary;
   } else {
     // Upgrade to ReplaySuspenseBoundary.
@@ -4229,11 +4230,7 @@ function trackPostpone(
 
   if (
     enableFizzDeclarativePatching &&
-    supportsDeclarativePatching(
-      request.resumableState,
-      request.renderState,
-      task.formatContext,
-    )
+    supportsDeclarativePatching(request.renderState)
   ) {
     // A <template for> patch replaces the whole range of its boundary, and nothing
     // can fill in a hole of content that a patch brought in without a script. So
@@ -4318,7 +4315,7 @@ function trackPostpone(
           [] as Array<ReplayNode>,
           segment.id,
         ];
-        addToReplayParent(resumableNode, keyPath[0], trackedPostpones);
+        addToReplayParent(request, resumableNode, keyPath[0], trackedPostpones);
       } else {
         resumableNode[3] = segment.id;
       }
@@ -4347,7 +4344,7 @@ function trackPostpone(
           slots,
         ] as ReplayNode;
         workingMap.set(keyPath, resumableNode);
-        addToReplayParent(resumableNode, keyPath[0], trackedPostpones);
+        addToReplayParent(request, resumableNode, keyPath[0], trackedPostpones);
       } else {
         slots = resumableNode[3];
         if (slots === null) {
@@ -4922,11 +4919,7 @@ function abortRemainingSuspenseBoundary(
   resumedBoundary.rootSegmentID = rootSegmentID;
   resumedBoundary.declarative =
     enableFizzDeclarativePatching &&
-    supportsDeclarativePatching(
-      request.resumableState,
-      request.renderState,
-      request.rootFormatContext,
-    );
+    supportsDeclarativePatching(request.renderState);
 
   resumedBoundary.status = CLIENT_RENDERED;
   encodeErrorForBoundary(
@@ -6081,15 +6074,10 @@ function writeStartPendingBoundary(
   request: Request,
   destination: Destination,
   boundary: SuspenseBoundary,
-  fallbackSegment: Segment,
 ): boolean {
   const declarative =
     enableFizzDeclarativePatching &&
-    supportsDeclarativePatching(
-      request.resumableState,
-      request.renderState,
-      fallbackSegment.parentFormatContext,
-    );
+    supportsDeclarativePatching(request.renderState);
   boundary.declarative = declarative;
   const id = boundary.rootSegmentID;
   return declarative
@@ -6179,7 +6167,7 @@ function flushSegment(
     }
 
     // This boundary is still loading. Emit a pending suspense boundary wrapper.
-    writeStartPendingBoundary(request, destination, boundary, segment);
+    writeStartPendingBoundary(request, destination, boundary);
 
     if (hoistableState) {
       hoistHoistables(hoistableState, boundary.fallbackState);
@@ -6211,7 +6199,7 @@ function flushSegment(
 
     request.completedBoundaries.push(boundary);
     // Emit a pending rendered suspense boundary wrapper.
-    writeStartPendingBoundary(request, destination, boundary, segment);
+    writeStartPendingBoundary(request, destination, boundary);
 
     // While we are going to flush the fallback we are going to follow it up with
     // the completed boundary immediately so we make the choice to omit fallback
@@ -6405,9 +6393,12 @@ function flushCompletedBoundary(
   flushedByteSize = boundary.byteSize; // Start counting bytes
   const completedSegments = boundary.completedSegments;
   let i = 0;
+  let flushed = true;
   for (; i < completedSegments.length; i++) {
     const segment = completedSegments[i];
-    flushPartiallyCompletedSegment(request, destination, boundary, segment);
+    flushed =
+      flushPartiallyCompletedSegment(request, destination, boundary, segment) &&
+      flushed;
   }
   completedSegments.length = 0;
 
@@ -6421,8 +6412,8 @@ function flushCompletedBoundary(
   }
 
   if (enableFizzDeclarativePatching && boundary.declarative) {
-    // Styles, stylesheets and the bootstrap flush are written with the patch itself.
-    return true;
+    // The patch was the last thing written. Its hoistables were written in front of it.
+    return flushed;
   }
 
   writeHoistablesForBoundary(
@@ -7013,6 +7004,7 @@ export function getRenderState(request: Request): RenderState {
 }
 
 function addToReplayParent(
+  request: Request,
   node: ReplayNode,
   parentKeyPath: Root | KeyNode,
   trackedPostpones: PostponedHoles,
@@ -7030,9 +7022,15 @@ function addToReplayParent(
         null,
       ] as ReplayNode;
       workingMap.set(parentKeyPath, parentNode);
-      addToReplayParent(parentNode, parentKeyPath[0], trackedPostpones);
+      addToReplayParent(
+        request,
+        parentNode,
+        parentKeyPath[0],
+        trackedPostpones,
+      );
     } else if (
       enableFizzDeclarativePatching &&
+      supportsDeclarativePatching(request.renderState) &&
       typeof parentNode[3] === 'number'
     ) {
       // A declarative boundary that resumes from the root of its content (see

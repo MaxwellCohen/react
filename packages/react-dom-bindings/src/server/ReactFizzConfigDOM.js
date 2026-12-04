@@ -234,13 +234,9 @@ export type RenderState = {
   // without sending an instruction to hoist them. we do that here
   stylesToHoist: boolean,
 
-  // Opt-in: stream pending boundaries as <?start>/<?end> ranges and completions
-  // as <template for>. Always false unless enableFizzDeclarativePatching.
+  // Stream pending boundaries as <?start> ranges and complete them with <template for>.
   declarativePatching: boolean,
-
-  // Set while flushing declarative patches that need the optional $RP helpers, or
-  // that have to wait for a stylesheet. Consumed when the group is ended: these
-  // groups end with a script instead of the sentinel.
+  // A patch in the current group needs $RPH, which the group's end has to define.
   needDeclarativeStyleHoist: boolean,
 
   // We allow the legacy renderer to extend this object.
@@ -279,8 +275,7 @@ export type ResumableState = {
   nextFormID: number,
   streamingFormat: StreamingFormat,
   externalRuntimeConfig: string | BootstrapScriptDescriptor | void,
-  // Opt-in carried across prerender → resume so resumeRenderState can recreate
-  // the same declarative patching RenderState.
+  // The prerender's opt-in, which the resume has to use as well.
   declarativePatching: boolean,
 
   // We carry the bootstrap intializers in resumable state in case we postpone in the shell
@@ -576,7 +571,6 @@ export function createRenderState(
     needDeclarativeStyleHoist: false,
   };
 
-  // Persist the opt-in on resumable state so prerender → resume keeps the same wire.
   if (enableFizzDeclarativePatching) {
     resumableState.declarativePatching = declarativePatching === true;
   }
@@ -4784,14 +4778,9 @@ const startPendingDeclarativeBoundary2 = stringToPrecomputedChunk('">');
 const endPendingDeclarativeBoundary =
   stringToPrecomputedChunk('<?end><!--/$-->');
 
-export function supportsDeclarativePatching(
-  resumableState: ResumableState,
-  renderState: RenderState,
-  formatContext: FormatContext,
-): boolean {
+export function supportsDeclarativePatching(renderState: RenderState): boolean {
   // Every boundary of an opted-in request is declarative, including the ones inside
-  // SVG/MathML (only $RP patches those, see writeStartDeclarativePatch) and inside a
-  // ViewTransition. resumableState and formatContext are unused for now.
+  // SVG/MathML (only $RP patches those, see writeStartDeclarativePatch).
   return enableFizzDeclarativePatching && renderState.declarativePatching;
 }
 
@@ -4833,17 +4822,11 @@ export function writeStartDeclarativePatch(
   hoistableState: HoistableState,
   formatContext: FormatContext,
 ): boolean {
-  // Stylesheets that gate reveal on the script path ($RR waits for them to load) are
-  // emitted as render-blocking links BEFORE the <template for>, at the top level of
-  // the document. Verified in Chrome 156: the parser stalls at a body stylesheet link
-  // until it has loaded (with or without blocking="render"), so the patch that follows
-  // is only applied once the CSS is ready and the fallback stays visible meanwhile.
-  // Putting the link inside the template instead stalls the parser mid-patch, after
-  // the fallback range was already cleared, which shows an empty gap for the whole
-  // load. Boundaries patched after this one queue behind the stylesheet.
-  // That is all a parser can do: the link stays where it was written, so without
-  // scripts it is ordered by when it was streamed and not by its precedence. When
-  // scripts run, $RPH moves it into precedence order and $RP waits for it to load.
+  // Stylesheets that gate the reveal on the script path are written as render-blocking
+  // links in front of the patch. The parser stalls at a stylesheet link in the body
+  // until it has loaded, so the fallback stays visible meanwhile. Inside the template
+  // the stall would happen after the fallback was already cleared. Without scripts the
+  // link is ordered by when it streamed instead of by precedence. $RPH reorders it.
   hoistableState.stylesheets.forEach(resource => {
     if (resource.state === PREAMBLE || resource.state === LATE) {
       // Already in the shell, or already emitted by an earlier boundary.

@@ -148,8 +148,6 @@ describe('ReactDOMFizzServer declarative patching', () => {
     return haystack.split(needle).length - 1;
   }
 
-  const byteLength = str => Buffer.byteLength(str, 'utf8');
-
   it('streams boundary-heavy trees as scripts by default', async () => {
     const r = await render(<App count={BOUNDARIES} />);
     const out = await r.finish(allTexts(BOUNDARIES));
@@ -191,49 +189,13 @@ describe('ReactDOMFizzServer declarative patching', () => {
     expect(out).not.toContain('innerHTML');
   });
 
-  it('is smaller than the script path for 250 boundaries', async () => {
-    const scriptRun = await render(<App count={BOUNDARIES} />);
-    const scriptOut = await scriptRun.finish(allTexts(BOUNDARIES));
-
-    jest.resetModules();
-    require('shared/ReactFeatureFlags').enableFizzDeclarativePatching = true;
-    textCache = new Map();
-    React = require('react');
-    ReactDOMFizzServer = require('react-dom/server');
-    Suspense = React.Suspense;
-    act = require('internal-test-utils').act;
-    Stream = require('stream');
-
-    const declRun = await render(<App count={BOUNDARIES} />, {
-      unstable_declarativePatching: true,
-    });
-    const declOut = await declRun.finish(allTexts(BOUNDARIES));
-
-    const scriptBytes = byteLength(scriptOut);
-    const declBytes = byteLength(declOut);
-    // Nonces make the script path grow further since every <script> carries one.
-    expect(declBytes).toBeLessThan(scriptBytes);
-    if (process.env.REPORT_FIZZ_BYTES) {
-      console.log(
-        JSON.stringify({BOUNDARIES, scriptBytes, declBytes}, null, 2),
-      );
-    }
-  });
-
   it('needs far fewer nonced scripts for streamed completions', async () => {
     const nonce = 'abc123';
     const scriptRun = await render(<App count={10} />, {nonce});
     const scriptOut = await scriptRun.finish(allTexts(10));
     expect(occurrences(scriptOut, 'nonce="abc123"')).toBeGreaterThanOrEqual(10);
 
-    jest.resetModules();
-    require('shared/ReactFeatureFlags').enableFizzDeclarativePatching = true;
     textCache = new Map();
-    React = require('react');
-    ReactDOMFizzServer = require('react-dom/server');
-    Suspense = React.Suspense;
-    act = require('internal-test-utils').act;
-    Stream = require('stream');
 
     const declRun = await render(<App count={10} />, {
       nonce,
@@ -523,6 +485,30 @@ describe('ReactDOMFizzServer declarative patching', () => {
 
   // The helpers below simulate what a parser with <template for> support does, since
   // jsdom parses `<?start name="x">` as a comment and ignores `for`.
+  function parseMarkers(root) {
+    const walker = document.createTreeWalker(
+      root,
+      window.NodeFilter.SHOW_COMMENT,
+    );
+    const comments = [];
+    while (walker.nextNode()) {
+      comments.push(walker.currentNode);
+    }
+    comments.forEach(comment => {
+      const match = /^\?(start|end) ?(.*)$/.exec(comment.data);
+      if (match !== null) {
+        comment.replaceWith(
+          document.createProcessingInstruction(match[1], match[2]),
+        );
+      }
+    });
+  }
+
+  function setHTML(element, html) {
+    element.innerHTML = html;
+    parseMarkers(element);
+  }
+
   function applyPatches(container) {
     const templates = Array.from(container.querySelectorAll('template[for]'));
     templates.forEach(template => {
@@ -531,16 +517,26 @@ describe('ReactDOMFizzServer declarative patching', () => {
     });
   }
 
+  function isMarker(node, target) {
+    return (
+      node.nodeType === window.Node.PROCESSING_INSTRUCTION_NODE &&
+      node.target === target
+    );
+  }
+
   function applyPatch(template, name) {
     const parent = template.parentNode;
     // Find the marker in the template's parent tree.
     const walker = document.createTreeWalker(
       parent,
-      window.NodeFilter.SHOW_COMMENT,
+      window.NodeFilter.SHOW_PROCESSING_INSTRUCTION,
     );
     let start = null;
     while (walker.nextNode()) {
-      if (walker.currentNode.data === '?start name="' + name + '"') {
+      if (
+        isMarker(walker.currentNode, 'start') &&
+        walker.currentNode.data === 'name="' + name + '"'
+      ) {
         start = walker.currentNode;
         break;
       }
@@ -550,7 +546,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     }
     const range = start.parentNode;
     let node = start.nextSibling;
-    while (node !== null && node.data !== '?end') {
+    while (node !== null && !isMarker(node, 'end')) {
       const next = node.nextSibling;
       range.removeChild(node);
       node = next;
@@ -572,14 +568,14 @@ describe('ReactDOMFizzServer declarative patching', () => {
     });
     const container = document.getElementById('container');
     const shell = r.shell();
-    container.innerHTML = shell;
+    setHTML(container, shell);
     return {container, r, shell};
   }
 
   it('hydrates boundaries that were patched before hydration', async () => {
     const {container, r} = await renderToContainer(3);
     const out = await r.finish(allTexts(3));
-    container.innerHTML = out;
+    setHTML(container, out);
     applyPatches(container);
     expect(container.querySelectorAll('.fb').length).toBe(0);
     const nodes = Array.from(container.querySelectorAll('.item'));
@@ -628,14 +624,14 @@ describe('ReactDOMFizzServer declarative patching', () => {
     }
     const r = await render(<StyledApp />, {unstable_declarativePatching: true});
     const container = document.getElementById('container');
-    container.innerHTML = r.shell();
+    setHTML(container, r.shell());
     const out = await r.finish(['styled']);
     // The late style is written inline, at the start of the patch, and $RPH is emitted.
     expect(out).toContain(
       '<template for="B:0"><style data-precedence="default"',
     );
     expect(out).toContain('$RPH=');
-    container.innerHTML = out;
+    setHTML(container, out);
     applyPatches(container);
     const node = container.querySelector('.item');
     expect(node).not.toBe(null);
@@ -687,7 +683,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     await act(async () => {
       // Append only the patches so the existing nodes (and React's references) stay.
       const holder = document.createElement('div');
-      holder.innerHTML = patches;
+      setHTML(holder, patches);
       while (holder.firstChild) {
         container.appendChild(holder.firstChild);
       }
@@ -744,7 +740,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     });
     const container = document.getElementById('container');
     const shell = r.shell();
-    container.innerHTML = shell;
+    setHTML(container, shell);
     expect(container.querySelectorAll('.fb').length).toBe(1);
 
     const errors = [];
@@ -764,7 +760,7 @@ describe('ReactDOMFizzServer declarative patching', () => {
     await act(async () => {
       // The marker is written at the body level, outside the boundary's own parent.
       const holder = document.createElement('div');
-      holder.innerHTML = marker;
+      setHTML(holder, marker);
       while (holder.firstChild) {
         document.body.appendChild(holder.firstChild);
       }

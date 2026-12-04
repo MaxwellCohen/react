@@ -901,18 +901,11 @@ export function patchDeclarativeBoundaries(root) {
   });
 }
 
-// $RPH. Moves the late resources among `nodes` to where their precedence puts them:
-// after the last resource with the same precedence, or after the last resource of
-// all, like $RR does for a new precedence. Those are the <style data-precedence>
-// rules that arrive inside a patch, and the stylesheets that the server writes in
-// front of a patch, where a parser that applies the patch itself waits for them.
-// With `queue` it takes those stylesheets, the ones that are not in the head yet,
-// and calls `queue` once they have loaded and after every earlier `queue`: patches
-// are queued in the order they were written, a patch of a boundary after the patch
-// of its parent.
-// $RP also hands it each node that the parser adds to the stream, as a single node.
-// A stylesheet among those has not loaded or failed yet, so its loading state can be
-// tracked from here on, and it can be moved later without being loaded again.
+// $RPH. Moves the late <style data-precedence> rules inside a patch, and the stylesheets
+// written in front of one, after the last resource with the same precedence (or after
+// the last resource, like $RR). With `queue`, it calls `queue` once those stylesheets
+// have loaded and after every earlier `queue`, so patches stay in document order. $RP
+// also passes it each node the parser adds, so a stylesheet is tracked before it loads.
 
 // Pending while patches wait for stylesheets to load. Later patches queue behind it.
 let declarativeReady = null;

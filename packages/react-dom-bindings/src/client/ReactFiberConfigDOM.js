@@ -4329,10 +4329,6 @@ function isDeclarativePendingMarker(node: ?Node): boolean {
   );
 }
 
-// There is no script to flip `$?` to `$` when `<template for>` patches a boundary, so we
-// detect it: the start marker is only present while the boundary is still pending. The
-// comment node itself is never replaced, so it is safe to flip it here, which is what
-// the $RC runtime would have done.
 // The server signals an errored declarative boundary with <template data-rcr id="E:<name>">
 // (see writeDeclarativeClientRenderedBoundary). The name is on the pending range marker,
 // also after $RP() swapped a processing instruction for a comment.
@@ -4358,23 +4354,22 @@ function findDeclarativeErrorMarker(
   return instance.ownerDocument.getElementById('E:' + name);
 }
 
-// The $RP runtime is set up for this boundary: the marker is a comment, which the
-// parser does not patch, so the boundary is only revealed by $RV. Like with $RC,
-// there is no patch to detect here. An error is still detected here: $RP leaves
-// the <template data-rcr> to React.
+// The marker is a comment, which the parser does not patch: either $RP took the range
+// over, or the browser does not support <template for>. Only $RV can reveal it then,
+// and like $RC it retries by itself, so there is no patch to detect here. An error is
+// still detected here: $RP leaves the <template data-rcr> to React.
 function isPatchedByDeclarativeRuntime(marker: ?Node): boolean {
   return (
     marker != null &&
     marker.nodeType === COMMENT_NODE &&
-    isDeclarativePendingMarker(marker) &&
-    typeof (window as any).$RP === 'function'
+    isDeclarativePendingMarker(marker)
   );
 }
 
 // True when the start marker is gone, which is how a <template for> patch is detected.
 // The parser streams the content of the template into the range while it is parsed and
 // only removes the <?start> and <?end> markers when it reaches </template>, so a missing
-// marker means that all of the content is there (checked in Chrome 158).
+// marker means that all of the content is there.
 function isDeclarativelyPatched(instance: SuspenseInstance): boolean {
   const next = instance.nextSibling;
   return !(

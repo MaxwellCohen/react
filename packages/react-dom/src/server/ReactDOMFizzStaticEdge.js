@@ -59,7 +59,6 @@ type Options = {
   importMap?: ImportMap,
   onHeaders?: (headers: Headers) => void,
   maxHeadersLength?: number,
-  // Experimental (enableFizzDeclarativePatching)
   unstable_declarativePatching?: boolean,
 };
 
