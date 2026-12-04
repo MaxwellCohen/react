@@ -324,6 +324,7 @@ function tryHydrateActivity(
       treeContext: getSuspendedTreeContext(),
       retryLane: OffscreenLane,
       hydrationErrors: null,
+      clientCaches: null,
     };
     fiber.memoizedState = activityState;
     // Store the dehydrated fragment as a child fiber.
@@ -359,6 +360,7 @@ function tryHydrateSuspense(
       treeContext: getSuspendedTreeContext(),
       retryLane: OffscreenLane,
       hydrationErrors: null,
+      clientCaches: null,
     };
     fiber.memoizedState = suspenseState;
     // Store the dehydrated fragment as a child fiber.

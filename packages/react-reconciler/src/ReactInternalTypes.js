@@ -467,9 +467,34 @@ export type UnitCacheHooks = {
   ) => T,
 };
 
+// One cache behind `cache()` on the client: a lane's, a waiting Suspense
+// boundary's, or hidden content's. The renderer creates and drops them; what's
+// inside belongs to the `react` package.
+export type ClientCache = WeakMap<Function, any>;
+
+// The caches a call to a cached function uses, in the order it reads them.
+export type ClientCacheScope = {
+  // Read first. An answer, found or new, is written to each of these that
+  // lacks it.
+  +own: $ReadOnlyArray<ClientCache>,
+  // What's held around the position, read next, nearest first. An answer is
+  // written to them only when none of them has it.
+  +held: $ReadOnlyArray<ClientCache>,
+  // Each renderer's lane caches, read on a miss before calling the function.
+  // Null entries and caches already read are skipped.
+  +seeds: $ReadOnlyArray<$ReadOnlyArray<ClientCache | null>>,
+};
+
 export type AsyncDispatcher = {
   getCacheForType: <T>(resourceType: () => T) => T,
   cacheSignal: () => null | AbortSignal,
+  // The client renderer's scope for `cache()` at the current position in a
+  // render. Absent on the server.
+  getClientCacheScope?: () => ClientCacheScope,
+  // Bracket a cached function's call in a render. The second returns whether
+  // the call used a hook, `use` included.
+  startClientCacheCall?: () => void,
+  finishClientCacheCall?: () => boolean,
   // Installed by Flight when the host supports async context.
   units: null | UnitCacheHooks,
   addToLedger?: (ledger: Ledger<empty>, entry: mixed) => void,

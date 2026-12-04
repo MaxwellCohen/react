@@ -12,8 +12,15 @@ import type {Fiber} from './ReactInternalTypes';
 import type {StackCursor} from './ReactFiberStack';
 import type {SuspenseState} from './ReactFiberSuspenseComponent';
 
-import {enableSuspenseAvoidThisFallback} from 'shared/ReactFeatureFlags';
+import {
+  enableSuspenseAvoidThisFallback,
+  disableClientCache,
+} from 'shared/ReactFeatureFlags';
 import {createCursor, push, pop} from './ReactFiberStack';
+import {
+  pushClientCacheContent,
+  popClientCacheContent,
+} from './ReactFiberClientCache';
 import {isCurrentTreeHidden} from './ReactFiberHiddenContext';
 import {OffscreenComponent} from './ReactWorkTags';
 
@@ -79,6 +86,9 @@ export function pushPrimaryTreeSuspenseHandler(handler: Fiber): void {
       const handlerOnStack = suspenseHandlerStackCursor.current;
       push(suspenseHandlerStackCursor, handlerOnStack, handler);
     }
+    if (!disableClientCache) {
+      pushClientCacheContent(handler, false);
+    }
     return;
   }
 
@@ -98,6 +108,9 @@ export function pushPrimaryTreeSuspenseHandler(handler: Fiber): void {
         shellBoundary = handler;
       }
     }
+  }
+  if (!disableClientCache) {
+    pushClientCacheContent(handler, false);
   }
 }
 
@@ -121,6 +134,9 @@ export function pushDehydratedActivitySuspenseHandler(fiber: Fiber): void {
     // We can contain any suspense inside the Activity boundary.
     shellBoundary = fiber;
   }
+  if (!disableClientCache) {
+    pushClientCacheContent(fiber, false);
+  }
 }
 
 export function pushOffscreenSuspenseHandler(fiber: Fiber): void {
@@ -136,6 +152,9 @@ export function pushOffscreenSuspenseHandler(fiber: Fiber): void {
       // just not committing the offscreen boundary.
       shellBoundary = fiber;
     }
+    if (!disableClientCache) {
+      pushClientCacheContent(fiber, true);
+    }
   } else {
     // This is a LegacyHidden component.
     reuseSuspenseHandlerOnStack(fiber);
@@ -145,6 +164,9 @@ export function pushOffscreenSuspenseHandler(fiber: Fiber): void {
 export function reuseSuspenseHandlerOnStack(fiber: Fiber) {
   push(suspenseStackCursor, suspenseStackCursor.current, fiber);
   push(suspenseHandlerStackCursor, getSuspenseHandler(), fiber);
+  if (!disableClientCache) {
+    pushClientCacheContent(fiber, false);
+  }
 }
 
 export function getSuspenseHandler(): Fiber | null {
@@ -152,6 +174,9 @@ export function getSuspenseHandler(): Fiber | null {
 }
 
 export function popSuspenseHandler(fiber: Fiber): void {
+  if (!disableClientCache) {
+    popClientCacheContent(fiber);
+  }
   pop(suspenseHandlerStackCursor, fiber);
   if (shellBoundary === fiber) {
     // Popping back into the shell.

@@ -41,6 +41,7 @@ import {
   enableViewTransition,
   enableViewTransitionParentEnterExit,
   enableSuspenseyImages,
+  disableClientCache,
 } from 'shared/ReactFeatureFlags';
 
 import {now} from './Scheduler';
@@ -176,6 +177,7 @@ import {resetChildFibers} from './ReactChildFiber';
 import {createScopeInstance} from './ReactFiberScope';
 import {transferActualDuration} from './ReactProfilerTimer';
 import {popCacheProvider} from './ReactFiberCacheComponent';
+import {handClientCachesToDehydratedBoundary} from './ReactFiberClientCache';
 import {popTreeContext, pushTreeFork} from './ReactFiberTreeContext';
 import {popRootTransition, popTransition} from './ReactFiberTransition';
 import {
@@ -1487,6 +1489,11 @@ function completeWork(
             workInProgress,
             nextState,
           );
+        if (!disableClientCache && current === null && nextState !== null) {
+          // The boundary waits from the commit that mounts it. Its state is
+          // new in this render, so a render that doesn't commit drops it.
+          handClientCachesToDehydratedBoundary(nextState);
+        }
         if (!fallthroughToNormalOffscreenPath) {
           if (workInProgress.flags & ForceClientRender) {
             popSuspenseHandler(workInProgress);
@@ -1536,6 +1543,16 @@ function completeWork(
             workInProgress,
             nextState,
           );
+        if (
+          !disableClientCache &&
+          current === null &&
+          nextState !== null &&
+          nextState.dehydrated !== null
+        ) {
+          // The boundary waits from the commit that mounts it. Its state is
+          // new in this render, so a render that doesn't commit drops it.
+          handClientCachesToDehydratedBoundary(nextState);
+        }
         if (!fallthroughToNormalSuspensePath) {
           if (workInProgress.flags & ForceClientRender) {
             popSuspenseHandler(workInProgress);
