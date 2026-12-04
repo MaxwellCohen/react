@@ -992,14 +992,16 @@ export function hoistDeclarativePatchStyles(nodes, queue) {
   }
   if (queue) {
     if (loading.length || declarativeReady) {
-      const ready = (declarativeReady = Promise.all(
-        loading.concat(declarativeReady),
-      ).then(() => {
-        queue();
+      const run = () => {
         if (declarativeReady === ready) {
           declarativeReady = null;
         }
-      }));
+        queue();
+      };
+      // Also runs after an earlier group failed, so one failure stalls nothing after it.
+      const ready = (declarativeReady = Promise.all(
+        loading.concat(declarativeReady),
+      ).then(run, run));
     } else {
       queue();
     }

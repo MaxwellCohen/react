@@ -431,6 +431,27 @@ describe('$RP runtime (polyfill path)', () => {
       expect(document.querySelectorAll('template').length).toBe(0);
     });
 
+    it('still queues later patches when queueing an earlier group throws', async () => {
+      shell(pending('B:1', 'f1') + pending('B:2', 'f2'));
+      // The first read of $RB throws, while the first group is queued.
+      const queued = [];
+      let reads = 0;
+      Object.defineProperty(window, '$RB', {
+        configurable: true,
+        get() {
+          if (reads++ === 0) {
+            throw new Error('queue failed');
+          }
+          return queued;
+        },
+        set() {},
+      });
+      patch(sheet('a2.css', 'a') + '<template for="B:1">1</template>');
+      patch('<template for="B:2">2</template>');
+      await loaded('a2.css');
+      expect(visible()).toBe('f12');
+    });
+
     it('keeps a stylesheet that already applies until its copy has loaded', async () => {
       // No moveBefore here, so moving the link would load it again and leave what the
       // parser already revealed without its styles in the meantime.
