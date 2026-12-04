@@ -251,6 +251,7 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
       return <Root response={response} />;
     }
     return {
+      tee,
       settle,
       browser,
       element: <TeeRoot />,
@@ -2484,6 +2485,10 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
     expect(f.main).toMatch(/\$J[0-9a-f]+:li:a"/);
     expect(f.main).toMatch(/\$J[0-9a-f]+:li:b"/);
     expect(f.main).toMatch(/\$J[0-9a-f]+:li:srv"/);
+    // The browser's stubs have the keys, so React moves them by key.
+    const model = await consume(f.main);
+    const keys = model.props.children.flat().map(child => child.key);
+    expect(keys).toEqual([null, 'a', 'b', 'srv']);
     const html = await ssr(f);
     const {container, errors} = await hydrate(f.main, html);
     expect(errors).toEqual([]);
@@ -3476,6 +3481,282 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
           },
         );
       });
+    });
+  });
+
+  describe('a stub that lives past the first hydration', () => {
+    // Hydrates `html` with `main`, keeping the response.
+    async function adopt(App, flightOptions) {
+      const {main, html} = await renderWithTee(<App />);
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      container.innerHTML = html;
+      const missing = [];
+      const response = consume(main, {
+        onMissingHTML: () => missing.push('missing'),
+        ...flightOptions,
+      });
+      await response;
+      let root;
+      await act(() => {
+        root = ReactDOMClient.hydrateRoot(
+          container,
+          <Shell response={response} />,
+        );
+      });
+      return {main, html, container, root, response, missing};
+    }
+
+    it('does not copy an inline event handler that was added after hydration', async () => {
+      function App() {
+        return (
+          <main className="page" data-fill={FILL}>
+            <h1>handler-heading</h1>
+          </main>
+        );
+      }
+      const {container, root, response, missing} = await adopt(App);
+      const old = container.querySelector('main');
+      old.setAttribute('onclick', 'window.__clicked = true');
+      await act(() => root.render(<p>elsewhere</p>));
+      await act(() => root.render(<Shell response={response} />));
+      const restored = container.querySelector('main');
+      expect(restored).not.toBe(old);
+      expect(restored.className).toBe('page');
+      expect(restored.hasAttribute('onclick')).toBe(false);
+      expect(missing).toEqual([]);
+    });
+
+    it('snapshots the node again each time it is unmounted', async () => {
+      function App() {
+        return (
+          <main className="page" data-fill={FILL}>
+            <h1>twice-heading</h1>
+          </main>
+        );
+      }
+      const {container, root, response, missing} = await adopt(App);
+      await act(() => root.render(<p>elsewhere</p>));
+      await act(() => root.render(<Shell response={response} />));
+      const second = container.querySelector('main');
+      await act(() => root.render(<p>elsewhere</p>));
+      // The stub doesn't read the node it restored last time.
+      second.querySelector('h1').textContent = 'changed-after-unmount';
+      await act(() => root.render(<Shell response={response} />));
+      expect(container.querySelector('main')).not.toBe(second);
+      expect(container.querySelector('h1').textContent).toBe('twice-heading');
+      expect(missing).toEqual([]);
+    });
+
+    it('leaves the adopted node as it is when another decode restores from it', async () => {
+      function App() {
+        return (
+          <main className="page" data-fill={FILL}>
+            <h1>kept-heading</h1>
+          </main>
+        );
+      }
+      const {main, container, root, missing} = await adopt(App);
+      const adopted = container.querySelector('main');
+      const second = consume(main, {
+        onMissingHTML: () => missing.push('missing'),
+      });
+      await second;
+      // Rendered next to the adopted node, which is still in the document.
+      const other = document.createElement('div');
+      document.body.appendChild(other);
+      const otherRoot = ReactDOMClient.createRoot(other);
+      await act(() => otherRoot.render(<Shell response={second} />));
+      expect(other.querySelector('h1').textContent).toBe('kept-heading');
+      expect(adopted.querySelector('h1').textContent).toBe('kept-heading');
+      expect(container.querySelector('main')).toBe(adopted);
+      expect(missing).toEqual([]);
+      await act(() => otherRoot.unmount());
+      await act(() => root.unmount());
+    });
+
+    describe('when two stubs swap places', () => {
+      const createSwap = () =>
+        clientExports(function Swap({children}) {
+          const [flipped, setFlipped] = React.useState(false);
+          return (
+            <section>
+              <button onClick={() => setFlipped(true)}>flip</button>
+              {flipped ? [children[1], children[0]] : children}
+            </section>
+          );
+        });
+
+      async function flipPanels(withMarkers) {
+        const SwapClient = createSwap();
+        const App = () => (
+          <SwapClient>
+            <article>
+              <p>{'panel-A '.repeat(70)}</p>
+            </article>
+            <article>
+              <p>{'panel-B '.repeat(70)}</p>
+            </article>
+          </SwapClient>
+        );
+        const {main, html} = await renderWithTee(<App />);
+        expect(main).toMatch(/\$J[0-9a-f]+:p"/);
+        const missing = jest.fn();
+        const {container, errors} = await hydrate(
+          main,
+          withMarkers ? html : withoutMarkers(html),
+          {onMissingHTML: missing},
+        );
+        expect(container.querySelectorAll('article')[1].textContent).toBe(
+          'panel-B '.repeat(70),
+        );
+        await act(() => container.querySelector('button').click());
+        const articles = container.querySelectorAll('article');
+        expect(articles.length).toBe(2);
+        // Each panel has its own content, and nothing of the other's.
+        expect(articles[0].textContent).toBe('panel-B '.repeat(70));
+        expect(articles[1].textContent).toBe('panel-A '.repeat(70));
+        expect(missing).not.toHaveBeenCalled();
+        expect(errors).toEqual([]);
+        await act(() => container.querySelector('button').click());
+      }
+
+      it('gives each its own content', async () => {
+        await flipPanels(true);
+      });
+
+      it('gives each its own content when the HTML has no markers', async () => {
+        await flipPanels(false);
+      });
+    });
+
+    describe('when the payload ends', () => {
+      function openStream(text) {
+        let controller;
+        const stream = new ReadableStream({
+          type: 'bytes',
+          start(c) {
+            controller = c;
+            c.enqueue(encoder.encode(text));
+          },
+        });
+        return {stream, close: () => controller.close()};
+      }
+
+      // A client render has no server DOM to adopt, so the stub waits for a
+      // late row until the stream ends.
+      async function renderUntilEnd(flightOptions) {
+        function App() {
+          return (
+            <main className="page" data-fill={FILL}>
+              <h1>end-heading</h1>
+            </main>
+          );
+        }
+        const {main} = await renderWithTee(<App />);
+        const {stream, close} = openStream(main);
+        const missing = [];
+        const response = ReactServerDOMClient.createFromReadableStream(stream, {
+          onMissingHTML: () => missing.push('missing'),
+          ...flightOptions,
+        });
+        await response;
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = ReactDOMClient.createRoot(container);
+        await act(() => root.render(<Shell response={response} />));
+        expect(missing).toEqual([]);
+        await act(async () => {
+          close();
+        });
+        expect(missing).toEqual(['missing']);
+        await act(() => root.unmount());
+      }
+
+      it('asks for the full payload when no late row came', async () => {
+        await renderUntilEnd();
+      });
+
+      it('asks for the full payload at the end of a partial stream', async () => {
+        await renderUntilEnd({unstable_allowPartialStream: true});
+      });
+    });
+
+    describe('when it is restored from a node that is still in the document', () => {
+      it('replaces the content of a stub that now shows another one', async () => {
+        const Twice = clientExports(function Twice({children}) {
+          const [same, setSame] = React.useState(false);
+          return (
+            <section>
+              <button onClick={() => setSame(true)}>same</button>
+              {same ? [children[1], children[1]] : children}
+            </section>
+          );
+        });
+        const App = () => (
+          <Twice>
+            <article>
+              <p>{'panel-A '.repeat(70)}</p>
+            </article>
+            <article>
+              <p>{'panel-B '.repeat(70)}</p>
+            </article>
+          </Twice>
+        );
+        const {main, html} = await renderWithTee(<App />);
+        const missing = jest.fn();
+        const {container, errors} = await hydrate(main, html, {
+          onMissingHTML: missing,
+        });
+        await act(() => container.querySelector('button').click());
+        const articles = container.querySelectorAll('article');
+        expect(articles.length).toBe(2);
+        expect(articles[0].textContent).toBe('panel-B '.repeat(70));
+        expect(articles[1].textContent).toBe('panel-B '.repeat(70));
+        expect(missing).not.toHaveBeenCalled();
+        expect(errors).toEqual([]);
+      });
+    });
+
+    it('never makes the payload id zero', async () => {
+      const cryptoObject = globalThis.crypto;
+      const realGetRandomValues = cryptoObject.getRandomValues;
+      const hadOwn = Object.prototype.hasOwnProperty.call(
+        cryptoObject,
+        'getRandomValues',
+      );
+      const realRandom = Math.random;
+      try {
+        Object.defineProperty(cryptoObject, 'getRandomValues', {
+          configurable: true,
+          writable: true,
+          value: array => array.fill(0),
+        });
+        expect(
+          ReactServerDOMEdgeClient.createTee(createTeeManifest())._requestId,
+        ).toBe(1);
+        // A runtime without crypto uses Math.random.
+        Object.defineProperty(cryptoObject, 'getRandomValues', {
+          configurable: true,
+          writable: true,
+          value: undefined,
+        });
+        Math.random = () => 0;
+        expect(
+          ReactServerDOMEdgeClient.createTee(createTeeManifest())._requestId,
+        ).toBe(1);
+        Math.random = () => 0.5;
+        expect(
+          ReactServerDOMEdgeClient.createTee(createTeeManifest())._requestId,
+        ).toBe(0.5 * 0x200000 * 0x100000000 + 0.5 * 0x100000000);
+      } finally {
+        Math.random = realRandom;
+        if (hadOwn) {
+          cryptoObject.getRandomValues = realGetRandomValues;
+        } else {
+          delete cryptoObject.getRandomValues;
+        }
+      }
     });
   });
 });
