@@ -96,6 +96,7 @@ import {
   isServerReference,
   supportsRequestStorage,
   requestStorage,
+  captureRequestContext,
   createHints,
   createRootFormatContext,
   getChildFormatContext,
@@ -158,11 +159,21 @@ import type {
   LedgerCell,
   LedgerTotal,
   LedgerDataObject,
+  LedgerTotalRecord,
+  LedgerEntryWireForm,
   LedgerDelta,
   LedgerDeltaRow,
+  DecodedLedgerTotal,
 } from 'react-server/src/ReactFlightLedgers';
 import type {UnitCacheHooks} from 'react-reconciler/src/ReactInternalTypes';
-import {createLedgerCell} from 'react-server/src/ReactFlightLedgers';
+import {
+  BIT_LEDGER,
+  MASK_LEDGER,
+  MIN_LEDGER,
+  MAX_LEDGER,
+  createLedgerCell,
+  readLedgerTotal,
+} from 'react-server/src/ReactFlightLedgers';
 
 import {
   describeObjectForErrorMessage,
@@ -427,6 +438,13 @@ export function isAwaitInUserspace(
 
 initAsyncDebugInfo();
 
+// A tee reads each row as it's emitted, so a log that the tee's reader replays
+// runs while the server queues the log's row, with that log's request. The
+// replay isn't the request's own log, so it isn't recorded again. A log from
+// another request, or one made while serializing the log, is recorded as
+// usual.
+let requestEmittingConsoleToTee: null | Request = null;
+
 function patchConsole(consoleInst: typeof console, methodName: string) {
   const descriptor = Object.getOwnPropertyDescriptor(consoleInst, methodName);
   if (
@@ -444,7 +462,13 @@ function patchConsole(consoleInst: typeof console, methodName: string) {
       const request = resolveRequest();
       if (methodName === 'assert' && arguments[0]) {
         // assert doesn't emit anything unless first argument is falsy so we can skip it.
-      } else if (request !== null) {
+      } else if (
+        enableFlightTee &&
+        request !== null &&
+        request === requestEmittingConsoleToTee
+      ) {
+        // The tee's reader is replaying the log that's being emitted.
+      } else if (request !== null && hasPendingTask(request)) {
         // Extract the stack. Not all console logs print the full stack but they have at
         // least the line it was called from. We could optimize transfer by keeping just
         // one stack frame but keeping it simple for now and include all frames.
@@ -608,10 +632,22 @@ type Unit = {
   dirtyReferences: null | number | Set<number>,
 };
 
+// A source total, the unit carrying its entries into this response, and what
+// has been emitted so far: a scalar cell, or a position in the source's Set
+// entries.
+type ForwardedTotal = {
+  source: LedgerTotalRecord,
+  carrier: Unit,
+  emitted: LedgerCell,
+  emittedEntries: number,
+};
+
 type RequestLedgers = {
   dirtyUnits: Array<Unit>,
   // Maps ledger types and total handles to their declaration row IDs.
   declarations: null | Map<Ledger<empty> | LedgerTotal, number>,
+  // Totals that may still receive entries from their source responses.
+  forwardedTotals: null | Array<ForwardedTotal>,
 };
 
 interface Reference {}
@@ -713,6 +749,10 @@ export type Request = {
   onError: (error: mixed) => ?string,
   onAllReady: () => void,
   onFatalError: mixed => void,
+  // Runs a callback in the async context the request was started in, with the
+  // request's own store set. Null until startWork, and where request storage
+  // isn't supported.
+  requestContext: null | RequestContext,
   // A Flight Client in the same process that also receives every row as it's
   // emitted. Null when there's no tee, or once it's closed.
   tee: null | FlightTee,
@@ -755,6 +795,20 @@ function throwTaintViolation(message: string) {
   throw new Error(message);
 }
 
+function throwIfTaintedObject(value: Object) {
+  const tainted = TaintRegistryObjects.get(value);
+  if (tainted !== undefined) {
+    throwTaintViolation(tainted);
+  }
+}
+
+function throwIfTaintedValue(value: string | bigint) {
+  const tainted = TaintRegistryValues.get(value);
+  if (tainted !== undefined) {
+    throwTaintViolation(tainted.message);
+  }
+}
+
 function cleanupTaintQueue(request: Request): void {
   const cleanupQueue = request.taintCleanupQueue;
   TaintRegistryPendingRequests.delete(cleanupQueue);
@@ -771,6 +825,11 @@ function cleanupTaintQueue(request: Request): void {
   }
   cleanupQueue.length = 0;
 }
+
+export type RequestContext = <R>(
+  callback: (request: Request) => R,
+  request: Request,
+) => R;
 
 function defaultErrorHandler(error: mixed) {
   console['error'](error);
@@ -882,6 +941,7 @@ function RequestInstance(
   this.onError = onError === undefined ? defaultErrorHandler : onError;
   this.onAllReady = onAllReady;
   this.onFatalError = onFatalError;
+  this.requestContext = null;
   this.tee = null;
   this.teeDispatcher = null;
 
@@ -1020,10 +1080,20 @@ function stubForTee(
     }
     entry.rows.set(id, value);
   };
+  // The thenable may notify in its settler's context, like a ping, so the late
+  // rows are written in the request's own.
   htmlFirstDone.then(
-    settleStubbedRows.bind(null, request, false),
-    settleStubbedRows.bind(null, request, true),
+    () => runInRequestContext(request, settleRenderedStubbedRows),
+    () => runInRequestContext(request, settleAllStubbedRows),
   );
+}
+
+function settleRenderedStubbedRows(request: Request): void {
+  settleStubbedRows(request, false);
+}
+
+function settleAllStubbedRows(request: Request): void {
+  settleStubbedRows(request, true);
 }
 
 function teeWireRow(request: Request, row: string): void {
@@ -1062,8 +1132,14 @@ function closeTeeIfComplete(request: Request): void {
     return;
   }
   if (__DEV__) {
+    // What the server holds back for a debug channel also counts as pending,
+    // but the tee has no debug channel to ask for it through, so it doesn't
+    // wait for it.
+    const deferredDebugObjects = request.deferredDebugObjects;
     const queuedDebug =
-      request.completedDebugChunks.length - request.completedDebugChunkPairs;
+      request.completedDebugChunks.length -
+      request.completedDebugChunkPairs +
+      (deferredDebugObjects !== null ? deferredDebugObjects.retained.size : 0);
     if (request.pendingDebugChunks !== queuedDebug) {
       return;
     }
@@ -1144,6 +1220,16 @@ export function createPrerenderRequest(
 
 let currentRequest: null | Request = null;
 
+// Work outside a task, like a weak thenable settling, a hint, a log or a Ledger
+// write, can add to a render only while the render still has a task pending.
+// Once the last task completes, the render's rows are fixed, however long the
+// destination takes to write them. So the rows don't depend on how fast the
+// destination drains, and a tee, which closes once every row is emitted, gets
+// the same rows as the bytes.
+function hasPendingTask(request: Request): boolean {
+  return request.abortableTasks.size > 0;
+}
+
 export function resolveRequest(): null | Request {
   if (currentRequest) return currentRequest;
   // $FlowFixMe[constant-condition]
@@ -1184,6 +1270,8 @@ function runWithRequest<A, R>(
 // await can be attributed to the work that started them.
 // TODO: Update the host config's storage type when removing the feature flag.
 const unitStorage: AsyncLocalStorage<Unit | void> = requestStorage as any;
+const captureUnitContext: (unit: Unit) => RequestContext =
+  captureRequestContext as any;
 
 // Avoid reading async storage during synchronous work.
 let currentUnit: null | Unit = null;
@@ -1220,18 +1308,58 @@ function ensureRequestLedgers(request: Request): RequestLedgers {
 }
 
 // Returns whether the entry changed the accumulated value.
-// TODO: Only the mask kind exists yet; the other kinds land in a later PR.
 function accumulateLedgerEntry(cell: LedgerCell, entry: mixed): boolean {
-  if (typeof entry !== 'number') {
-    return false;
+  switch (cell.kind) {
+    case BIT_LEDGER: {
+      if (cell.state) {
+        return false;
+      }
+      cell.state = true;
+      return true;
+    }
+    case MASK_LEDGER: {
+      if (typeof entry !== 'number') {
+        return false;
+      }
+      const state = cell.state;
+      const next = (state | entry) >>> 0;
+      if (next === state) {
+        return false;
+      }
+      cell.state = next;
+      return true;
+    }
+    case MIN_LEDGER: {
+      if (typeof entry !== 'number') {
+        return false;
+      }
+      const state = cell.state;
+      if (state !== null && state <= entry) {
+        return false;
+      }
+      cell.state = entry;
+      return true;
+    }
+    case MAX_LEDGER: {
+      if (typeof entry !== 'number') {
+        return false;
+      }
+      const state = cell.state;
+      if (state !== null && state >= entry) {
+        return false;
+      }
+      cell.state = entry;
+      return true;
+    }
+    default: {
+      const state = cell.state;
+      if (state.has(entry)) {
+        return false;
+      }
+      state.add(entry);
+      return true;
+    }
   }
-  const state = cell.state;
-  const next = (state | entry) >>> 0;
-  if (next === state) {
-    return false;
-  }
-  cell.state = next;
-  return true;
 }
 
 function createUnit(request: Request, creator: null | Unit, id: number): Unit {
@@ -1311,9 +1439,15 @@ function writeLedgerEntry(unit: Unit, type: Ledger<empty>, entry: mixed): void {
 // reaches the response may be dropped if no render phase follows it.
 export function addToLedger(type: Ledger<empty>, entry: mixed): void {
   const unit = resolveRunningUnit();
-  if (unit === null) {
-    // Ledger writes outside a Flight render are ignored.
+  if (unit === null || !hasPendingTask(unit.request)) {
+    // Ledger writes outside a Flight render, or after its last task, are
+    // ignored.
     return;
+  }
+  if (enableTaint && (typeof entry === 'string' || typeof entry === 'bigint')) {
+    // Throw to the writer, the way a tainted prop errors the component that
+    // renders it. Completion checks again before the entry is emitted.
+    throwIfTaintedValue(entry);
   }
   writeLedgerEntry(unit, type, entry);
 }
@@ -1322,6 +1456,7 @@ function createRequestLedgers(): RequestLedgers {
   return {
     dirtyUnits: [],
     declarations: null,
+    forwardedTotals: null,
   };
 }
 
@@ -1690,17 +1825,17 @@ function serializeThenable(
       if (enableFlightWeakThenables) {
         // A weak-pending thenable doesn't block the stream from closing, so
         // we don't create a task for it yet. We only reserve an id for its
-        // reference. If it settles while the stream is still open, we
+        // reference. If it settles while another task is still pending, we
         // create the task at that point, the same as if we had serialized
         // an already settled thenable.
         //
-        // Delivery is driven by the thenable's notification. If the stream
-        // closes before the listeners are notified, the value is dropped
-        // and the reference is left unfulfilled. Since the stream may close
-        // synchronously when the last task completes, a thenable that
-        // notifies its listeners synchronously (unlike a native Promise,
-        // which notifies in a microtask) is guaranteed delivery of any
-        // value it settles with before the stream closes.
+        // Delivery is driven by the thenable's notification. If the last
+        // task completes before the listeners are notified, the value is
+        // dropped and the reference is left unfulfilled, even if the
+        // destination hasn't been written yet. A thenable that notifies its
+        // listeners synchronously (unlike a native Promise, which notifies
+        // in a microtask) is guaranteed delivery of any value it settles
+        // with before the last task completes.
         const id = request.nextChunkId++;
         // The parent task is mutated as serialization continues, so we
         // snapshot the context that the new task needs if it's created
@@ -1718,9 +1853,9 @@ function serializeThenable(
         let settled = false;
         thenable.then(
           (value: any) => {
-            if (settled || request.status > OPEN) {
-              // Too late. The stream already closed (or the request was
-              // aborted), so the reference stays unfulfilled.
+            if (settled || request.status > OPEN || !hasPendingTask(request)) {
+              // Too late. The render's last task completed (or the request
+              // was aborted), so the reference stays unfulfilled.
               return;
             }
             settled = true;
@@ -1742,7 +1877,7 @@ function serializeThenable(
             pingTask(request, newTask);
           },
           (reason: mixed) => {
-            if (settled || request.status > OPEN) {
+            if (settled || request.status > OPEN || !hasPendingTask(request)) {
               return;
             }
             settled = true;
@@ -2111,6 +2246,9 @@ export function emitHint<Code: HintCode>(
   code: Code,
   model: HintModel<Code>,
 ): void {
+  if (!hasPendingTask(request)) {
+    return;
+  }
   emitHintChunk(request, code, model);
   completeWork(request);
   enqueueFlush(request);
@@ -3440,10 +3578,14 @@ function pingTask(request: Request, task: Task): void {
   pingedTasks.push(task);
   if (pingedTasks.length === 1) {
     request.flushScheduled = request.destination !== null;
+    // A ping comes from whoever resolved the thenable, which can be another
+    // request or a stream callback. Native promises resume in the context of
+    // the .then() call, but other thenables don't, so the retry runs in the
+    // request's own context instead of the caller's.
     if (request.type === PRERENDER || request.status === OPENING) {
-      scheduleMicrotask(() => performWork(request));
+      scheduleMicrotask(() => runInRequestContext(request, performWork));
     } else {
-      scheduleWork(() => performWork(request));
+      scheduleWork(() => runInRequestContext(request, performWork));
     }
   }
 }
@@ -4639,6 +4781,44 @@ function escapeStringValue(value: string): string {
   }
 }
 
+const surrogateCodeUnit = /[\uD800-\uDFFF]/;
+
+// Strings that are written as text chunks are encoded as UTF-8 bytes, and that
+// encoding can't represent an unpaired surrogate: it replaces it with U+FFFD,
+// which silently changes the value. Those strings have to be written to the
+// JSON payload instead, since JSON.stringify escapes unpaired surrogates as
+// \ud800-style sequences and JSON.parse restores them.
+function isWellFormedString(value: string): boolean {
+  if (typeof (value as any).isWellFormed === 'function') {
+    // Native in Node 20+ and other current runtimes, and much faster.
+    return (value as any).isWellFormed();
+  }
+  const start = value.search(surrogateCodeUnit);
+  if (start === -1) {
+    // Fast path: the overwhelming majority of strings don't contain any
+    // surrogate code units at all.
+    return true;
+  }
+  for (let i = start; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0xd800 || code > 0xdfff) {
+      continue;
+    }
+    if (code > 0xdbff) {
+      // A low surrogate that isn't preceded by a high surrogate.
+      return false;
+    }
+    const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+    if (next < 0xdc00 || next > 0xdfff) {
+      // A high surrogate that isn't followed by a low surrogate.
+      return false;
+    }
+    // Skip the low surrogate of a valid pair.
+    i++;
+  }
+  return true;
+}
+
 function serializeImportString(request: Request, value: string): string {
   // No maximum length because import strings are short and repeat often.
   // Deduping model strings too would need one to skip very long strings.
@@ -5578,10 +5758,7 @@ function renderModelDestructive(
     }
 
     if (enableTaint) {
-      const tainted = TaintRegistryObjects.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted);
-      }
+      throwIfTaintedObject(value);
     }
 
     const writtenObjects = request.writtenObjects;
@@ -5839,10 +6016,7 @@ function renderModelDestructive(
 
   if (typeof value === 'string') {
     if (enableTaint) {
-      const tainted = TaintRegistryValues.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted.message);
-      }
+      throwIfTaintedValue(value);
     }
     serializedSize += value.length;
     // TODO: Maybe too clever. If we support URL there's no similar trick.
@@ -5855,7 +6029,10 @@ function renderModelDestructive(
       }
     }
     // $FlowFixMe[invalid-compare]
-    if (value.length >= 1024 && byteLengthOfChunk !== null) {
+    const isLargeString = value.length >= 1024 && byteLengthOfChunk !== null;
+    // Unpaired surrogates don't survive the UTF-8 encoding of a text chunk, so
+    // those strings stay in the JSON payload where they can be escaped.
+    if (isLargeString && isWellFormedString(value)) {
       // For large strings, we encode them outside the JSON payload so that we
       // don't have to double encode and double parse the strings. This can also
       // be more compact in case the string has a lot of escaped characters.
@@ -5899,10 +6076,7 @@ function renderModelDestructive(
     }
 
     if (enableTaint) {
-      const tainted = TaintRegistryObjects.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted);
-      }
+      throwIfTaintedObject(value);
     }
 
     if (isOpaqueTemporaryReference(value)) {
@@ -5972,10 +6146,7 @@ function renderModelDestructive(
 
   if (typeof value === 'bigint') {
     if (enableTaint) {
-      const tainted = TaintRegistryValues.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted.message);
-      }
+      throwIfTaintedValue(value);
     }
     return serializeBigInt(value);
   }
@@ -6607,6 +6778,38 @@ function ensureLedgerTotalDeclared(
   return id;
 }
 
+// Use the model's scalar encoding so values like undefined and NaN survive
+// serialization.
+function serializeLedgerEntry(entry: mixed): LedgerEntryWireForm {
+  switch (typeof entry) {
+    case 'string':
+      if (enableTaint) {
+        throwIfTaintedValue(entry);
+      }
+      return escapeStringValue(entry);
+    case 'number':
+      return serializeNumber(entry);
+    case 'bigint':
+      if (enableTaint) {
+        throwIfTaintedValue(entry);
+      }
+      return serializeBigInt(entry);
+    case 'symbol': {
+      const name = Symbol.keyFor(entry);
+      if (name != null) {
+        return serializeSymbolReference(name);
+      }
+    }
+    // Fallthrough
+    case 'undefined':
+      return serializeUndefined();
+    case 'boolean':
+      return entry;
+    default:
+      return null;
+  }
+}
+
 function emitUnitDeclaration(request: Request, unit: Unit): void {
   unit.declared = true;
   const creator = unit.creator;
@@ -6651,8 +6854,33 @@ function emitLedgerDeltas(
   dirtyDeltas: Map<Ledger<empty>, LedgerCell>,
 ): void {
   dirtyDeltas.forEach((cell, type) => {
-    // TODO: Only the mask kind exists yet; the other kinds land in a later PR.
-    const delta: LedgerDelta = serializeNumber(cell.state);
+    let delta: LedgerDelta;
+    switch (cell.kind) {
+      case BIT_LEDGER:
+        delta = 1;
+        break;
+      case MASK_LEDGER:
+        delta = serializeNumber(cell.state);
+        break;
+      case MIN_LEDGER:
+      case MAX_LEDGER: {
+        const state = cell.state;
+        if (state === null) {
+          // A cell is created by its first entry, so Min and Max cells cannot
+          // be empty when emitted. This check only refines the state type.
+          return;
+        }
+        delta = serializeNumber(state);
+        break;
+      }
+      default: {
+        const entries: Array<LedgerEntryWireForm> = [];
+        cell.state.forEach(entry => {
+          entries.push(serializeLedgerEntry(entry));
+        });
+        delta = entries;
+      }
+    }
     const typeId = ensureLedgerDeclared(request, ledgers, type);
     const row: LedgerDeltaRow = [typeId.toString(16), delta];
     emitLedgerChunk(
@@ -6683,6 +6911,49 @@ function emitUnitReferences(
   );
 }
 
+// A destination can skip intermediate source updates. Joining the current
+// reduction accounts for them; emitted only suppresses redundant wire entries.
+function completeForwardedLedgerTotal(forwarded: ForwardedTotal): void {
+  const source = forwarded.source;
+  const reduced = readLedgerTotal(source);
+  const carrier = forwarded.carrier;
+  const emitted = forwarded.emitted;
+  switch (reduced.kind) {
+    case BIT_LEDGER:
+      if (reduced.state && accumulateLedgerEntry(emitted, true)) {
+        writeLedgerEntry(carrier, source.type, true);
+      }
+      break;
+    case MASK_LEDGER:
+      if (accumulateLedgerEntry(emitted, reduced.state)) {
+        writeLedgerEntry(carrier, source.type, reduced.state);
+      }
+      break;
+    case MIN_LEDGER:
+    case MAX_LEDGER: {
+      const state = reduced.state;
+      if (state !== null && accumulateLedgerEntry(emitted, state)) {
+        writeLedgerEntry(carrier, source.type, state);
+      }
+      break;
+    }
+    default: {
+      // Set entries are only ever appended, so resume after the last one this
+      // destination emitted instead of scanning the whole total each time.
+      let entries = source.entries;
+      if (entries === null) {
+        source.entries = entries = Array.from(reduced.state);
+      }
+      // These writes accumulate in the carrier's dirty cell. Completion emits
+      // all new Set entries together in one Ledger row.
+      for (let i = forwarded.emittedEntries; i < entries.length; i++) {
+        writeLedgerEntry(carrier, source.type, entries[i]);
+      }
+      forwarded.emittedEntries = entries.length;
+    }
+  }
+}
+
 function completeLedgerWork(request: Request): void {
   // Prepare Ledger chunks alongside newly completed model output. This runs
   // once at the end of each render phase, instead of upon each addToLedger
@@ -6696,31 +6967,96 @@ function completeLedgerWork(request: Request): void {
     // may still be reused by a capture that is rendered later.
     return;
   }
+  const forwardedTotals = ledgers.forwardedTotals;
+  if (forwardedTotals !== null) {
+    let pending = 0;
+    for (let i = 0; i < forwardedTotals.length; i++) {
+      const forwarded = forwardedTotals[i];
+      completeForwardedLedgerTotal(forwarded);
+      if (forwarded.source.graph !== null) {
+        forwardedTotals[pending++] = forwarded;
+      }
+    }
+    forwardedTotals.length = pending;
+    if (pending === 0) {
+      ledgers.forwardedTotals = null;
+    }
+  }
   const dirtyUnits = ledgers.dirtyUnits;
-  for (let i = 0; i < dirtyUnits.length; i++) {
-    const unit = dirtyUnits[i];
-    declareUnit(request, unit);
-    const dirtyDeltas = unit.dirtyDeltas;
-    if (dirtyDeltas !== null) {
-      emitLedgerDeltas(request, ledgers, unit, dirtyDeltas);
-      unit.dirtyDeltas = null;
+  try {
+    for (let i = 0; i < dirtyUnits.length; i++) {
+      const unit = dirtyUnits[i];
+      declareUnit(request, unit);
+      const dirtyDeltas = unit.dirtyDeltas;
+      if (dirtyDeltas !== null) {
+        emitLedgerDeltas(request, ledgers, unit, dirtyDeltas);
+        unit.dirtyDeltas = null;
+      }
+      const dirtyReferences = unit.dirtyReferences;
+      if (dirtyReferences !== null) {
+        emitUnitReferences(request, unit, dirtyReferences);
+        unit.dirtyReferences = null;
+      }
     }
-    const dirtyReferences = unit.dirtyReferences;
-    if (dirtyReferences !== null) {
-      emitUnitReferences(request, unit, dirtyReferences);
-      unit.dirtyReferences = null;
-    }
+  } catch (error) {
+    // A forwarded entry, or a value tainted after it was written. Completion
+    // runs outside any task, and many of its callers can't handle a throw, so
+    // fail the request here.
+    dirtyUnits.length = 0;
+    logRecoverableError(request, error, null);
+    fatalError(request, error);
+    return;
   }
   dirtyUnits.length = 0;
 }
 
 function serializeLedgerTotal(
   request: Request,
-  total: LedgerTotal,
+  total: LedgerTotal | DecodedLedgerTotal,
 ): ReactJSONValue {
+  if (enableTaint) {
+    // Totals are serialized before the model path's object taint check.
+    throwIfTaintedObject(total);
+  }
+  // Decoded totals forward work from their source response. Fresh handles
+  // describe a capture in this response, even if another response used them.
+  const decoded: DecodedLedgerTotal = total as any;
+  const source = decoded.total;
+  if (source === undefined) {
+    const ledgers = ensureRequestLedgers(request);
+    const id = ensureLedgerTotalDeclared(request, ledgers, total as any);
+    return '$y' + id.toString(16);
+  }
+  // A render may have assigned the object a model location already. Only
+  // reuse an established Ledger reference here.
+  const existing = request.writtenObjects.get(decoded);
+  if (existing !== undefined && existing.reference[1] === 'y') {
+    return existing.reference;
+  }
+  // Forward it as a total of this request, carried by one rowless unit.
   const ledgers = ensureRequestLedgers(request);
-  const id = ensureLedgerTotalDeclared(request, ledgers, total);
-  return '$y' + id.toString(16);
+  let forwardedTotals = ledgers.forwardedTotals;
+  if (forwardedTotals === null) {
+    ledgers.forwardedTotals = forwardedTotals = [];
+  }
+  const id = declareLedgerTotal(request, ledgers, source.type);
+  const unit = createUnit(
+    request,
+    currentUnitForRequest(request),
+    request.nextChunkId++,
+  );
+  unit.totals = [id];
+  declareUnit(request, unit);
+  forwardedTotals.push({
+    source,
+    carrier: unit,
+    emitted: createLedgerCell(source.type),
+    emittedEntries: 0,
+  });
+  const reference = '$y' + id.toString(16);
+  // Keep identity after the source closes and active forwarding is discarded.
+  writeToDedupeMap(request, decoded, unit.id, reference);
+  return reference;
 }
 
 function emitSymbolChunk(request: Request, id: number, name: string): void {
@@ -7542,10 +7878,14 @@ function renderDebugModel(
         return serializeDeferredObject(request, value);
       }
       counter.objectLimit--;
-      // For large strings, we encode them outside the JSON payload so that we
-      // don't have to double encode and double parse the strings. This can also
-      // be more compact in case the string has a lot of escaped characters.
-      return serializeDebugLargeTextString(request, value);
+      // Unpaired surrogates don't survive the UTF-8 encoding of a text chunk,
+      // so those strings stay in the JSON payload where they can be escaped.
+      if (isWellFormedString(value)) {
+        // For large strings, we encode them outside the JSON payload so that we
+        // don't have to double encode and double parse the strings. This can also
+        // be more compact in case the string has a lot of escaped characters.
+        return serializeDebugLargeTextString(request, value);
+      }
     }
     return escapeStringValue(value);
   }
@@ -7806,7 +8146,18 @@ function emitConsoleChunk(
       'Unknown Value: React could not send it from the server.',
     ]);
   }
-  queueDebugRow(request, ':W' + json + '\n');
+  const row = ':W' + json + '\n';
+  if (enableFlightTee && request.tee !== null) {
+    const prevRequest = requestEmittingConsoleToTee;
+    requestEmittingConsoleToTee = request;
+    try {
+      queueDebugRow(request, row);
+    } finally {
+      requestEmittingConsoleToTee = prevRequest;
+    }
+  } else {
+    queueDebugRow(request, row);
+  }
 }
 
 function emitTimeOriginChunk(request: Request, timeOrigin: number): void {
@@ -8085,13 +8436,15 @@ function emitChunk(
   // $FlowFixMe[invalid-compare]
   if (typeof value === 'string' && byteLengthOfChunk !== null) {
     if (enableTaint) {
-      const tainted = TaintRegistryValues.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted.message);
-      }
+      throwIfTaintedValue(value);
     }
-    emitTextChunk(request, id, value, false);
-    return;
+    if (isWellFormedString(value)) {
+      // Strings are written as text chunks so that we don't have to JSON encode
+      // them. An unpaired surrogate can't be encoded as UTF-8, so those fall
+      // through to the JSON payload, which escapes them instead.
+      emitTextChunk(request, id, value, false);
+      return;
+    }
   }
   if (
     enableFlightObjectReferences &&
@@ -8473,7 +8826,7 @@ function completeWork(request: Request): void {
   // More than one of these paths can run for a batch. Completion consumes the
   // pending writes, so another call without new work emits no additional rows.
   // Starting or resuming a destination only drains chunks; it doesn't complete
-  // work.
+  // work or sample forwarded totals again.
   if (enableFlightLedgers) {
     completeLedgerWork(request);
   }
@@ -8810,28 +9163,50 @@ export function startWork(request: Request): void {
   request.flushScheduled = request.destination !== null;
   // $FlowFixMe[constant-condition]
   if (supportsRequestStorage) {
-    scheduleMicrotask(() => {
-      const rootUnit = request.rootUnit;
-      if (rootUnit !== null) {
-        const prevUnit = currentUnit;
-        currentUnit = rootUnit;
-        try {
-          unitStorage.run(rootUnit, performWork, request);
-        } finally {
-          currentUnit = prevUnit;
-        }
-      } else {
-        requestStorage.run(request, performWork, request);
-      }
-    });
-  } else {
-    scheduleMicrotask(() => performWork(request));
+    // Capture the caller's async context with the request's own store set.
+    // The first pass, pings and scheduled flushes all run in it. With Ledgers
+    // the store is the root unit, which exists once the root task does.
+    const rootUnit = request.rootUnit;
+    request.requestContext =
+      rootUnit !== null
+        ? captureUnitContext(rootUnit)
+        : captureRequestContext(request);
   }
+  scheduleMicrotask(() => runInRequestContext(request, performFirstPass));
   scheduleWork(() => {
     if (request.status === OPENING) {
       request.status = OPEN;
     }
   });
+}
+
+function performFirstPass(request: Request): void {
+  const rootUnit = request.rootUnit;
+  if (rootUnit !== null) {
+    const prevUnit = currentUnit;
+    currentUnit = rootUnit;
+    try {
+      performWork(request);
+    } finally {
+      currentUnit = prevUnit;
+    }
+  } else {
+    performWork(request);
+  }
+}
+
+// Work Flight schedules for itself runs in the async context the request was
+// started in, not the context of whatever triggered it.
+function runInRequestContext(
+  request: Request,
+  callback: (request: Request) => void,
+): void {
+  const requestContext = request.requestContext;
+  if (requestContext !== null) {
+    requestContext(callback, request);
+  } else {
+    callback(request);
+  }
 }
 
 function enqueueFlush(request: Request): void {
@@ -8850,11 +9225,13 @@ function enqueueFlush(request: Request): void {
     request.flushScheduled = true;
     // Unlike startWork and pingTask we intetionally use scheduleWork
     // here even during prerenders to allow as much batching as possible
-    scheduleWork(() => {
-      request.flushScheduled = false;
-      flushCompletedChunks(request);
-    });
+    scheduleWork(() => runInRequestContext(request, performScheduledFlush));
   }
+}
+
+function performScheduledFlush(request: Request): void {
+  request.flushScheduled = false;
+  flushCompletedChunks(request);
 }
 
 function callOnAllReadyIfReady(request: Request): void {
@@ -8975,6 +9352,12 @@ export function attachAbortSignal(request: Request, signal: AbortSignal): void {
   );
 }
 
+// Unlike pings and flushes, the whole abort path runs in the caller's async
+// context, including the work scheduled to finish aborted or halted tasks. The
+// caller caused the abort, and DEV async tracking records the cause of each
+// promise settled here (such as the cache signal's rejections) from the
+// context it settles in. The request's context has no such cause, so running
+// there would drop the awaited I/O from the stacks of aborted tasks.
 export function abort(request: Request, reason: mixed): void {
   // We define any status below OPEN as OPEN equivalent
   if (request.status > OPEN) {

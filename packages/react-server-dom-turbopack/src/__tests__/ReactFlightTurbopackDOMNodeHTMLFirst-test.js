@@ -90,4 +90,48 @@ describe('ReactFlightTurbopackDOMNode HTML-first Flight', () => {
     expect(text).toContain('$J');
     expect(text).not.toContain('static-heading');
   });
+
+  // @gate enableFlightTee
+  it('writes late rows in the async context the request was created in', async () => {
+    const {AsyncLocalStorage} = require('async_hooks');
+    const {Writable} = require('stream');
+    const ReactServerDOMClient = require('react-server-dom-turbopack/client.node');
+    const storage = new AsyncLocalStorage();
+
+    // Unlike a native promise, a custom thenable calls its listeners in the
+    // context of whoever settles it.
+    const listeners = [];
+    const htmlFirst = {
+      then(resolve) {
+        listeners.push(resolve);
+      },
+    };
+    const tee = ReactServerDOMClient.createTee({
+      moduleMap: null,
+      moduleLoading: null,
+    });
+    const writes = [];
+    const out = new Writable({
+      write(chunk, encoding, callback) {
+        writes.push({text: chunk.toString(), store: storage.getStore()});
+        callback();
+      },
+    });
+    const finished = new Promise(resolve => out.on('finish', resolve));
+    await serverAct(() =>
+      storage.run('request', () =>
+        ReactServerDOMServer.renderToPipeableStream(
+          ReactServer.createElement(App),
+          turbopackMap,
+          {htmlFirst, tee},
+        ).pipe(out),
+      ),
+    );
+    expect(listeners.length).toBe(1);
+    // Nothing rendered the stub to HTML, so its row is written late.
+    await serverAct(() => storage.run('other', () => listeners[0]()));
+    await finished;
+    const late = writes.find(write => write.text.includes('static-heading'));
+    expect(late.store).toBe('request');
+  });
 });
