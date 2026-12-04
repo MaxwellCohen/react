@@ -5149,17 +5149,16 @@ function copyStaticPropValue(value: any): mixed {
   return NOT_STATIC;
 }
 
+// A stub holds at most MAX_STUB_DEPTH levels of elements. `depth` is how many
+// elements deep a copyStaticHostNode walk is.
+const MAX_STUB_DEPTH = 256;
+
 // Classifies a node and copies it for the reader in the same walk. Like a row
 // the tee builds by value, the copy shares no object with the server and is
 // made from one read of each property, so the HTML can't differ from what a
 // later row for the same element carries. Returns NOT_STATIC for anything but
 // host elements with static props, text, and arrays of those.
-// How many elements deep the current copyStaticHostNode walk is. A stub
-// holds at most MAX_STUB_DEPTH levels of elements.
-const MAX_STUB_DEPTH = 256;
-let staticHostDepth = 0;
-
-function copyStaticHostNode(request: Request, node: any): mixed {
+function copyStaticHostNode(request: Request, node: any, depth: number): mixed {
   if (node === null || node === undefined) {
     return node;
   }
@@ -5175,7 +5174,7 @@ function copyStaticHostNode(request: Request, node: any): mixed {
     checkStaticTaint(node);
     const copy: Array<mixed> = new Array(node.length);
     for (let i = 0; i < node.length; i++) {
-      const child = copyStaticHostNode(request, node[i]);
+      const child = copyStaticHostNode(request, node[i], depth);
       if (child === NOT_STATIC) {
         return NOT_STATIC;
       }
@@ -5190,18 +5189,13 @@ function copyStaticHostNode(request: Request, node: any): mixed {
     const cache: WeakMap<any, mixed> = request.staticHostCache as any;
     let copy = cache.get(node);
     if (copy === undefined) {
-      if (staticHostDepth >= MAX_STUB_DEPTH) {
+      if (depth >= MAX_STUB_DEPTH) {
         // Too deep to stub from where this walk started, so that the walks
         // here and in the browser stay well within the stack, as they are
         // without the option. It is not cached: it may be stubbed on its own.
         return NOT_STATIC;
       }
-      staticHostDepth++;
-      try {
-        copy = copyStaticHostElement(request, node);
-      } finally {
-        staticHostDepth--;
-      }
+      copy = copyStaticHostElement(request, node, depth + 1);
       cache.set(node, copy);
     }
     return copy;
@@ -5209,7 +5203,11 @@ function copyStaticHostNode(request: Request, node: any): mixed {
   return NOT_STATIC;
 }
 
-function copyStaticHostElement(request: Request, node: any): mixed {
+function copyStaticHostElement(
+  request: Request,
+  node: any,
+  depth: number,
+): mixed {
   const type = node.type;
   if (
     typeof type !== 'string' ||
@@ -5228,7 +5226,7 @@ function copyStaticHostElement(request: Request, node: any): mixed {
     const value = props[k];
     const propCopy =
       k === 'children'
-        ? copyStaticHostNode(request, value)
+        ? copyStaticHostNode(request, value, depth)
         : copyStaticPropValue(value);
     if (propCopy === NOT_STATIC) {
       return NOT_STATIC;
@@ -5366,7 +5364,7 @@ function tryStubHostElement(
     // Optimistic keys are not representable in the stub.
     return null;
   }
-  const value = copyStaticHostNode(request, element);
+  const value = copyStaticHostNode(request, element, 0);
   if (
     value === NOT_STATIC ||
     (staticWeight(value, DENSE_STUB_WEIGHT, MAX_TEXT_WEIGHT) > 0 &&
