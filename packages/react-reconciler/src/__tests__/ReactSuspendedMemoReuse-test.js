@@ -33,7 +33,9 @@ let assertConsoleErrorDev;
 // When a component suspends, the hooks of that render (and of the function
 // components above it) are saved. The next render of the same component at the
 // same position reuses useMemo, useCallback and React Compiler memo cache
-// values whose deps are equal, and the useId of a mount. State is not reused.
+// values whose deps are equal. A mount also continues from the useState and
+// useId of the attempt that suspended. A reused value is never one the render
+// would not have computed itself.
 describe('ReactSuspendedMemoReuse', () => {
   beforeEach(() => {
     jest.resetModules();
@@ -2047,5 +2049,175 @@ describe('ReactSuspendedMemoReuse', () => {
     });
     assertLog(['2', '1']);
     expect(root).toMatchRenderedOutput('21');
+  });
+  // ---------------------------------------------------------------------------
+  // Edge cases
+  // ---------------------------------------------------------------------------
+
+  // Transition lanes are reused once they run out. A Transition that gets the
+  // lane of one that is still suspended processes the same lanes but more
+  // updates, so it must not show what the earlier render computed.
+  // @gate enableSuspendedMemoReuse
+  it('compiled: a Transition that reuses the lane of a suspended one does not show its values', async () => {
+    let setText;
+    function Parent() {
+      const [text, _setText] = useState('A');
+      setText = _setText;
+      return <CompiledAsyncText text={text} />;
+    }
+    const counterSetters = [];
+    function Counter({id}) {
+      const setN = useState(0)[1];
+      counterSetters[id] = setN;
+      return null;
+    }
+    const counters = [];
+    for (let i = 0; i < 16; i++) {
+      counters.push(<Counter key={i} id={i} />);
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() =>
+      root.render(
+        <>
+          {boundary(<Parent />)}
+          {counters}
+        </>,
+      ),
+    );
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+
+    // A Transition to B suspends and stays pending.
+    await act(() => startTransition(() => setText('B')));
+    assertLog(['Async text requested [B]', 'Loading...']);
+    const stuckLanes = root._fiberRoot.pendingLanes;
+
+    // Unrelated Transitions commit until one gets the lane of B again.
+    let i = 0;
+    let sharesLane = false;
+    while (!sharesLane && i < counters.length) {
+      const before = root._fiberRoot.pendingLanes;
+      await act(() => {
+        startTransition(() => counterSetters[i](1));
+        // Read the lane before act renders it.
+        sharesLane = root._fiberRoot.pendingLanes === before;
+      });
+      Scheduler.unstable_clearLog();
+      i++;
+    }
+    expect(sharesLane).toBe(true);
+    expect(root._fiberRoot.pendingLanes).toBe(stuckLanes);
+
+    // A Transition to C in the lane that B is in.
+    await act(() => startTransition(() => setText('C')));
+    assertLog(['Async text requested [C]', 'Loading...']);
+    expect(root).toMatchRenderedOutput('A');
+
+    // B resolving pings the shared lane, which renders C and suspends again.
+    await act(() => resolveTextRequests('B'));
+    assertLog(['Loading...']);
+    expect(root).toMatchRenderedOutput('A');
+    await act(() => resolveTextRequests('C'));
+    assertLog(['C']);
+    expect(root).toMatchRenderedOutput('C');
+  });
+
+  // An attempt that starts from a saved cache and suspends on something new
+  // saves its own copy. Retrying it does not repeat either request.
+  // @gate enableSuspendedMemoReuse
+  it('compiled: an attempt that reuses a saved cache and suspends again keeps both requests', async () => {
+    function CompiledTwoStep(t0) {
+      const $ = c(4);
+      const {text} = t0;
+      let t1;
+      if ($[0] !== text) {
+        t1 = getAsyncText(text);
+        $[0] = text;
+        $[1] = t1;
+      } else {
+        t1 = $[1];
+      }
+      const first = use(t1);
+      let t2;
+      if ($[2] !== first) {
+        t2 = getAsyncText(first + '2');
+        $[2] = first;
+        $[3] = t2;
+      } else {
+        t2 = $[3];
+      }
+      return <Text text={use(t2)} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<CompiledTwoStep text="A" />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['Async text requested [A2]']);
+    expect(root).toMatchRenderedOutput('Loading...');
+
+    await act(() => resolveTextRequests('A2'));
+    assertLog(['A2']);
+    expect(root).toMatchRenderedOutput('A2');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('a Suspense boundary removed while its fallback is showing does not keep its renders', async () => {
+    const tree = show => (show ? boundary(<AsyncText text="A" />) : null);
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(tree(true)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+
+    await act(() => root.render(tree(false)));
+    assertLog([]);
+    expect(root._fiberRoot._suspendedRenders ?? null).toBe(null);
+
+    // A new boundary is a new mount, so it requests again.
+    await act(() => root.render(tree(true)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
+  it('keeps the promise of a Transition across a flushSync that commits in between', async () => {
+    let setLabel;
+    function Label() {
+      const [label, _setLabel] = useState('');
+      setLabel = _setLabel;
+      return <Text text={'Label' + label} />;
+    }
+
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<Label />));
+    assertLog(['Label']);
+
+    await act(() => {
+      startTransition(() => {
+        root.render(
+          <>
+            <Label />
+            <AsyncText text="A" />
+          </>,
+        );
+      });
+    });
+    assertLog(['Label', 'Async text requested [A]']);
+
+    await act(() => {
+      ReactNoop.flushSync(() => setLabel('!'));
+      assertLog(['Label!']);
+    });
+    assertLog(['Label!']);
+    expect(root).toMatchRenderedOutput('Label!');
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['Label!', 'A']);
+    expect(root).toMatchRenderedOutput('Label!A');
   });
 });

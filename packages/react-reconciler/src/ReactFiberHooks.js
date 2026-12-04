@@ -1114,6 +1114,13 @@ export function resetHooksAfterThrow(): void {
 // When a component suspends, save the hooks of that render and of the
 // ancestors that were still rendering, so that the next render of each one can
 // start from its memoized values instead of computing them again.
+//
+// The guarantee: a saved value is only used where its own deps match (useMemo
+// deps, or the guard of a compiler cache slot), so a render never shows a value
+// it would not have computed. Which saved render a render starts from only
+// decides how much it can reuse, never what it shows. A saved render is dropped
+// when the lanes that rendered it commit or are given up (on the root), or when
+// the content it belongs to commits or is deleted (on a boundary or Activity).
 export function saveSuspendedRenders(
   root: FiberRoot,
   sourceFiber: Fiber,
