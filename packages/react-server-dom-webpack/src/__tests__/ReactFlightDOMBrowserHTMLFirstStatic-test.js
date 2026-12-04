@@ -610,6 +610,52 @@ describe('ReactFlightDOMBrowser html-first stubbing', () => {
       }
     });
 
+    it('renders a static tree too deep for one stub', async () => {
+      function depthOf(node) {
+        let depth = 0;
+        while (node !== null && typeof node === 'object') {
+          depth++;
+          node = node.props.children;
+        }
+        return depth;
+      }
+      let tree = <span>leaf</span>;
+      for (let i = 0; i < 4000; i++) {
+        tree = <div>{tree}</div>;
+      }
+      const {rows, errors} = await stubsOf(tree);
+      expect(errors).toEqual([]);
+      expect(rows.size).toBeGreaterThan(0);
+      rows.forEach(value => {
+        expect(depthOf(value)).toBeLessThanOrEqual(256);
+      });
+    });
+
+    it('renders the same HTML for a deep static tree as a tee without the option', async () => {
+      // Deeper than one stub holds, and shallower than the 512 levels at which
+      // HTML parsers stop nesting elements.
+      let tree = <span>leaf</span>;
+      for (let i = 0; i < 400; i++) {
+        tree = <div>{tree}</div>;
+      }
+      const {main, html} = await flight(tree, true);
+      expect(main).toContain('"$J');
+      const tee = ReactServerDOMEdgeClient.createTee(createTeeManifest());
+      const teeOnly = await serverAct(async () => {
+        const bytes = readAll(
+          ReactServerDOMServer.renderToReadableStream(tree, webpackMap, {tee}),
+        );
+        const response = ReactServerDOMEdgeClient.createFromTee(tee);
+        const htmlStream = await ReactDOMFizzServer.renderToReadableStream(
+          <Shell response={response} />,
+        );
+        await htmlStream.allReady;
+        await bytes;
+        return readAll(htmlStream);
+      });
+      expect(html).toBe(teeOnly);
+    });
+
     it('never stubs an element whose tag contains a colon', async () => {
       const {main, rows, errors} = await stubsOf(
         React.createElement('x:y', {'data-fill': FILL}, 'namespaced'),

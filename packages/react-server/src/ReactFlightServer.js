@@ -5154,6 +5154,11 @@ function copyStaticPropValue(value: any): mixed {
 // made from one read of each property, so the HTML can't differ from what a
 // later row for the same element carries. Returns NOT_STATIC for anything but
 // host elements with static props, text, and arrays of those.
+// How many elements deep the current copyStaticHostNode walk is. A stub
+// holds at most MAX_STUB_DEPTH levels of elements.
+const MAX_STUB_DEPTH = 256;
+let staticHostDepth = 0;
+
 function copyStaticHostNode(request: Request, node: any): mixed {
   if (node === null || node === undefined) {
     return node;
@@ -5185,7 +5190,18 @@ function copyStaticHostNode(request: Request, node: any): mixed {
     const cache: WeakMap<any, mixed> = request.staticHostCache as any;
     let copy = cache.get(node);
     if (copy === undefined) {
-      copy = copyStaticHostElement(request, node);
+      if (staticHostDepth >= MAX_STUB_DEPTH) {
+        // Too deep to stub from where this walk started, so that the walks
+        // here and in the browser stay well within the stack, as they are
+        // without the option. It is not cached: it may be stubbed on its own.
+        return NOT_STATIC;
+      }
+      staticHostDepth++;
+      try {
+        copy = copyStaticHostElement(request, node);
+      } finally {
+        staticHostDepth--;
+      }
       cache.set(node, copy);
     }
     return copy;
