@@ -14,7 +14,7 @@ import type {
   Thenable,
   GestureOptionsRequired,
 } from 'shared/ReactTypes';
-import type {Fiber, FiberRoot} from './ReactInternalTypes';
+import type {Fiber, FiberRoot, SuspendedRender} from './ReactInternalTypes';
 import type {Lanes, Lane} from './ReactFiberLane';
 import type {ActivityState} from './ReactFiberActivityComponent';
 import type {SuspenseState} from './ReactFiberSuspenseComponent';
@@ -58,6 +58,7 @@ import {
   enableViewTransition,
   enableGestureTransition,
   enableDefaultTransitionIndicator,
+  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import {resetOwnerStackLimit} from 'shared/ReactOwnerStackReset';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
@@ -3714,6 +3715,35 @@ function commitRoot(
     updatedLanes,
     suspendedRetryLanes,
   );
+  const suspendedRenders = enableSuspendedMemoReuse
+    ? root._suspendedRenders
+    : null;
+  if (suspendedRenders != null) {
+    // Keep the suspended renders whose lanes are all still pending.
+    const stillPending: Map<number, Array<SuspendedRender>> = new Map();
+    suspendedRenders.forEach((bucket, hash) => {
+      const kept = bucket.filter(suspended =>
+        isSubsetOfLanes(remainingLanes, suspended.lanes),
+      );
+      if (kept.length > 0) {
+        stillPending.set(hash, kept);
+      }
+    });
+    root._suspendedRenders = stillPending.size > 0 ? stillPending : null;
+  }
+  const activityInstances = enableSuspendedMemoReuse
+    ? root._activitySuspendedRenders
+    : null;
+  if (activityInstances != null) {
+    activityInstances.forEach(instance => {
+      if (instance._suspendedRenders == null) {
+        activityInstances.delete(instance);
+      }
+    });
+    if (activityInstances.size === 0) {
+      root._activitySuspendedRenders = null;
+    }
+  }
 
   // Reset this before firing side effects so we can detect recursive updates.
   didIncludeCommitPhaseUpdate = false;

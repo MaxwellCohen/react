@@ -116,6 +116,7 @@ import {
   enableLegacyHidden,
   enableCPUSuspense,
   enableViewTransition,
+  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import shallowEqual from 'shared/shallowEqual';
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
@@ -211,6 +212,8 @@ import {
 } from './ReactFiberNewContext';
 import {
   renderWithHooks,
+  inheritSuspendedRenders,
+  inheritHydratingSuspendedRenders,
   checkDidRenderIdHook,
   bailoutHooks,
   replaySuspendedComponentWithHooks,
@@ -2394,7 +2397,11 @@ function updateSuspenseComponent(
         }
       }
 
-      return bailoutOffscreenComponent(null, primaryChildFragment);
+      const next = bailoutOffscreenComponent(null, primaryChildFragment);
+      if (enableSuspendedMemoReuse) {
+        inheritSuspendedRenders(workInProgress, primaryChildFragment.stateNode);
+      }
+      return next;
     } else if (enableCPUSuspense && nextProps.defer === true) {
       // This is a CPU-bound tree. Skip this tree and show a placeholder to
       // unblock the surrounding content. Then immediately retry after the
@@ -2515,6 +2522,9 @@ function updateSuspenseComponent(
         renderLanes,
       );
       workInProgress.memoizedState = SUSPENDED_MARKER;
+      if (enableSuspendedMemoReuse && prevState === null) {
+        inheritSuspendedRenders(workInProgress, primaryChildFragment.stateNode);
+      }
       return bailoutOffscreenComponent(current.child, primaryChildFragment);
     } else {
       if (
@@ -2722,6 +2732,9 @@ function retrySuspenseComponentWithoutHydrating(
   // mounted but this is a new fiber.
   primaryChildFragment.flags |= Placement;
   workInProgress.memoizedState = null;
+  if (enableSuspendedMemoReuse) {
+    inheritHydratingSuspendedRenders(current.memoizedState);
+  }
 
   return primaryChildFragment;
 }
@@ -3030,7 +3043,11 @@ function updateDehydratedSuspenseComponent(
         renderLanes,
       );
       workInProgress.memoizedState = SUSPENDED_MARKER;
-      return bailoutOffscreenComponent(null, primaryChildFragment);
+      const next = bailoutOffscreenComponent(null, primaryChildFragment);
+      if (enableSuspendedMemoReuse) {
+        inheritSuspendedRenders(workInProgress, primaryChildFragment.stateNode);
+      }
+      return next;
     }
   }
 }

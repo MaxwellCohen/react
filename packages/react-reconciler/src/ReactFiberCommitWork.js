@@ -29,6 +29,7 @@ import type {ActivityState} from './ReactFiberActivityComponent';
 import type {SuspenseState, RetryQueue} from './ReactFiberSuspenseComponent';
 import type {UpdateQueue} from './ReactFiberClassUpdateQueue';
 import type {FunctionComponentUpdateQueue} from './ReactFiberHooks';
+import {releaseSuspendedRenders} from './ReactFiberHooks';
 import type {Wakeable, ViewTransitionProps} from 'shared/ReactTypes';
 import type {
   OffscreenState,
@@ -57,6 +58,7 @@ import {
   enableComponentPerformanceTrack,
   enableViewTransition,
   enableDefaultTransitionIndicator,
+  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
 import {
   FunctionComponent,
@@ -1717,6 +1719,10 @@ function commitDeletionEffectsOnFiber(
       offscreenSubtreeWasHidden =
         prevOffscreenSubtreeWasHidden || deletedFiber.memoizedState !== null;
 
+      if (enableSuspendedMemoReuse && deletedFiber.stateNode !== null) {
+        releaseSuspendedRenders(finishedRoot, deletedFiber.stateNode);
+      }
+
       recursivelyTraverseDeletionEffects(
         finishedRoot,
         nearestMountedAncestor,
@@ -2524,6 +2530,11 @@ function commitMutationEffectsOnFiber(
       }
 
       commitReconciliationEffects(finishedWork, lanes);
+
+      if (enableSuspendedMemoReuse && !isHidden) {
+        // The content committed, so the renders that suspended are done.
+        releaseSuspendedRenders(root, finishedWork.stateNode);
+      }
 
       if (flags & Visibility) {
         const offscreenInstance: OffscreenInstance = finishedWork.stateNode;

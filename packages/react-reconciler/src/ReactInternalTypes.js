@@ -38,6 +38,7 @@ import type {
 import type {Cache} from './ReactFiberCacheComponent';
 import type {Transition} from 'react/src/ReactStartTransition';
 import type {TracingMarkerInstance} from './ReactFiberTracingMarkerComponent';
+import type {OffscreenInstance} from './ReactFiberOffscreenComponent';
 import type {ConcurrentUpdate} from './ReactFiberConcurrentUpdates';
 import type {ComponentStackNode} from 'react-server/src/ReactFizzComponentStack';
 import type {ThenableState} from './ReactFiberThenable';
@@ -80,9 +81,27 @@ export type Dependencies = {
   ...
 };
 
+// The hooks of a function component render that suspended.
+export type SuspendedRender = {
+  fiber: Fiber,
+  lanes: Lanes,
+  updateLanes: Lanes,
+  // What was committed for the component when this render was saved.
+  committedProps: any,
+  committedState: any,
+  props: any,
+  firstContext: ContextDependency<mixed> | null,
+  memoizedState: any,
+  memoCache: MemoCache | null,
+};
+
 export type MemoCache = {
   data: Array<Array<any>>,
   index: number,
+  // The data after each pass of a render with render phase updates, and what
+  // the render that this one retries had after each pass.
+  passes?: Array<Array<Array<any>>>,
+  resume?: Array<Array<Array<any>>> | null,
 };
 
 // A Fiber is work on a Component that needs to be done or was done. There can
@@ -246,6 +265,10 @@ type BaseFiberRootProperties = {
   hiddenUpdates: LaneMap<Array<ConcurrentUpdate> | null>,
 
   pendingLanes: Lanes,
+  // Renders that suspended, saved until the lanes that rendered them commit.
+  _suspendedRenders?: Map<number, Array<SuspendedRender>> | null,
+  // The instances of hidden Activities that have suspended renders saved.
+  _activitySuspendedRenders?: Set<OffscreenInstance> | null,
   suspendedLanes: Lanes,
   pingedLanes: Lanes,
   warmLanes: Lanes,

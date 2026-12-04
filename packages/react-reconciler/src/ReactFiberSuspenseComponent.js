@@ -13,6 +13,7 @@ import type {SuspenseInstance} from './ReactFiberConfig';
 import type {Lane} from './ReactFiberLane';
 import type {TreeContext} from './ReactFiberTreeContext';
 import type {CapturedValue} from './ReactCapturedValue';
+import type {SuspendedRender} from './ReactInternalTypes';
 
 import {SuspenseComponent, SuspenseListComponent} from './ReactWorkTags';
 import {NoFlags, DidCapture} from './ReactFiberFlags';
@@ -40,6 +41,8 @@ export type SuspenseState = {
   retryLane: Lane,
   // Stashed Errors that happened while attempting to hydrate this boundary.
   hydrationErrors: Array<CapturedValue<mixed>> | null,
+  // Renders of components inside this hydrating boundary that suspended.
+  _suspendedRenders?: Map<number, Array<SuspendedRender>> | null,
 };
 
 export type SuspenseListRenderState = {
