@@ -135,6 +135,46 @@ describe('ReactFlightTurbopackDOMNode HTML-first Flight', () => {
     expect(late.store).toBe('request');
   });
 
+  // @gate enableFlightTee
+  it('decodes the stubs of a payload in a runtime without a document', async () => {
+    const {PassThrough, Readable} = require('stream');
+    const ReactServerDOMClient = require('react-server-dom-turbopack/client.node');
+    const tee = ReactServerDOMClient.createTee({
+      moduleMap: null,
+      moduleLoading: null,
+    });
+    let settle;
+    const htmlFirst = new Promise(resolve => {
+      settle = resolve;
+    });
+    const out = new PassThrough();
+    let text = '';
+    out.on('data', chunk => {
+      text += chunk.toString();
+    });
+    const finished = new Promise(resolve => out.on('end', resolve));
+    await serverAct(() =>
+      ReactServerDOMServer.renderToPipeableStream(
+        ReactServer.createElement(App),
+        turbopackMap,
+        {htmlFirst, tee},
+      ).pipe(out),
+    );
+    await serverAct(() => settle());
+    await finished;
+    expect(text).toMatch(/^:P[0-9a-f]+$/m);
+    expect(text).toContain('$J');
+    expect(typeof document).toBe('undefined');
+    // The payload names its stubs, and the end of the stream indexes the
+    // markers of the document the stubs adopt, which is not here.
+    const response = ReactServerDOMClient.createFromNodeStream(
+      Readable.from([text]),
+      {moduleMap: {}, moduleLoading: null},
+    );
+    await response;
+    await new Promise(resolve => setImmediate(resolve));
+  });
+
   // Resolves to whether `ref` was collected.
   async function isCollected(ref) {
     // Get a handle on the garbage collector without running the test with --expose-gc.

@@ -2148,6 +2148,49 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
       expect(main.slice(before.length)).toContain('modal-body');
     });
 
+    it('writes the late rows to the stream only, and keeps handing the tee what follows', async () => {
+      const Panel = createPanel();
+      let release;
+      const gate = new Promise(resolve => {
+        release = resolve;
+      });
+      async function Slow() {
+        await gate;
+        return <i>slow-result</i>;
+      }
+      const App = () => (
+        <main>
+          <Panel>
+            <div>
+              <p>{'modal-body' + FILL}</p>
+            </div>
+          </Panel>
+          <React.Suspense fallback="loading">
+            <Slow />
+          </React.Suspense>
+        </main>
+      );
+      let main;
+      await serverAct(async () => {
+        const t = startTee(<App />);
+        await macrotasks(5);
+        const rows = t.tee._rowsByValue;
+        // Nothing rendered the stub to HTML, so its row is written late.
+        t.settle.resolve();
+        await macrotasks(5);
+        expect(t.text()).toContain('modal-body');
+        expect(t.ended()).toBe(false);
+        // The reader has the stubbed rows already.
+        expect(t.tee._rowsByValue).toBe(rows);
+        release();
+        await macrotasks(5);
+        // The render goes on to feed the tee.
+        expect(t.tee._rowsByValue).toBeGreaterThan(rows);
+        main = await t.browser;
+      });
+      expect(main).toContain('slow-result');
+    });
+
     it('writes a row for every stubbed row when the thenable rejects', async () => {
       const ROWS = 3;
       let main;
