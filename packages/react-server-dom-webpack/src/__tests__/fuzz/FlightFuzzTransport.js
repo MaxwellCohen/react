@@ -11,6 +11,14 @@
 // Each turn flushes output and waits one timer tick.
 const MAX_FLUSH_ATTEMPTS = 30;
 
+// A stub is written as the string "$J<id>:<tag>[:<key>]".
+function countStubs(bytes) {
+  const matches = Buffer.from(bytes)
+    .toString('latin1')
+    .match(/"\$J[0-9a-f]+:/g);
+  return matches === null ? 0 : matches.length;
+}
+
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // Run source events in a native callback for React's async tracing.
@@ -59,6 +67,8 @@ function startFlightResponse({
   let abort;
   let root;
   let serverCompletion;
+  let settleHTMLFirst = null;
+  let stubbedElements = 0;
   const options = {
     onError(error) {
       if (disposed) {
@@ -130,7 +140,7 @@ function startFlightResponse({
         deliver();
       };
     }
-  } else if (host === 'tee') {
+  } else if (host === 'tee' || host === 'html-first') {
     // The client reads the render through a tee, in the same process. The
     // bytes are still written, and are thrown away.
     const {Writable} = require('stream');
@@ -138,8 +148,34 @@ function startFlightResponse({
     const tee = ReactServerDOMClient.createTee(manifest);
     send = () => {};
     end = () => {};
+    if (host === 'html-first') {
+      // SSR renders with htmlFirst, which holds the bytes open until the
+      // framework says the HTML is done. A framework settles it when Fizz
+      // finishes, which is after the tee has closed; it rejects if the
+      // render failed.
+      let settle;
+      const htmlFirst = new Promise((resolve, reject) => {
+        settle = {resolve, reject};
+      });
+      // Don't report a rejection nobody waits for.
+      htmlFirst.catch(() => {});
+      options.htmlFirst = htmlFirst;
+      settleHTMLFirst = () => {
+        if (settle !== null && tee._ended) {
+          if (tee._failed) {
+            settle.reject(new Error('The HTML render failed.'));
+          } else {
+            settle.resolve();
+          }
+          settle = null;
+        }
+      };
+    }
     const output = new Writable({
       write(bytes, encoding, done) {
+        if (host === 'html-first') {
+          stubbedElements += countStubs(bytes);
+        }
         done();
       },
       final(done) {
@@ -227,6 +263,9 @@ function startFlightResponse({
   // Split output into uneven packets to exercise partial reads.
   async function flush() {
     await tick();
+    if (settleHTMLFirst !== null) {
+      settleHTMLFirst();
+    }
     if (host === 'reply') {
       while (queued.length) {
         const count = packetSizes[packet++ % packetSizes.length];
@@ -273,6 +312,10 @@ function startFlightResponse({
 
   return {
     root,
+    // htmlFirst: how many "$J" stubs the bytes carried.
+    get stubbedElements() {
+      return stubbedElements;
+    },
     get isClosed() {
       return closed;
     },
@@ -296,6 +339,10 @@ function startFlightResponse({
     },
     async dispose() {
       disposed = true;
+      if (host === 'html-first') {
+        global.__FLIGHT_FUZZ_STUBS__ =
+          (global.__FLIGHT_FUZZ_STUBS__ || 0) + stubbedElements;
+      }
       try {
         if (!serverDone) {
           abort();

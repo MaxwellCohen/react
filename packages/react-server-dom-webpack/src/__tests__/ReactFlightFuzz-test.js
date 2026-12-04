@@ -358,6 +358,15 @@ if (require('shared/ReactFeatureFlags').enableFlightTee) {
   // a tee, and reads the render through the tee instead of through its bytes.
   hosts.push('tee');
 }
+if (require('shared/ReactFeatureFlags').enableFlightHTMLFirst) {
+  // The tee host again, with the htmlFirst option that SSR renders with.
+  hosts.push('html-first');
+}
+// ReactFlightFuzzHTMLFirst-test runs this file with only some hosts.
+const fuzzHosts = global.__FLIGHT_FUZZ_HOSTS__;
+if (fuzzHosts !== undefined) {
+  hosts.splice(0, hosts.length, ...hosts.filter(h => fuzzHosts.includes(h)));
+}
 
 describe.each(hosts)('ReactFlightFuzz (%s)', host => {
   let React;
@@ -373,7 +382,7 @@ describe.each(hosts)('ReactFlightFuzz (%s)', host => {
     jest.resetModules();
     jest.useRealTimers();
     jest.mock('react', () => require('react/react.react-server'));
-    if (host === 'tee') {
+    if (host === 'tee' || host === 'html-first') {
       loadTeeModules();
       return;
     }

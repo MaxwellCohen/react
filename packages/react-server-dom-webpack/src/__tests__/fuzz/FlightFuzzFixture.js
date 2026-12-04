@@ -314,11 +314,26 @@ async function createFixture(
             {value: buildValue(node.component)},
             {name: name + ' body'},
           );
-          values[name] = createServerElement(
-            valueMetadata.get(renderedElement).html,
-            () => renderedElement,
-            {label: name, key: name, renderedElement},
-          );
+          let html = valueMetadata.get(renderedElement).html;
+          let render = () => renderedElement;
+          if (global.__FLIGHT_FUZZ_STATIC_MARKUP__) {
+            // Static markup next to the Client Component, large enough for
+            // htmlFirst to leave it out of the bytes.
+            const markup = createStaticMarkup(name);
+            html = markup.html + html;
+            render = () =>
+              ReactServer.createElement(
+                ReactServer.Fragment,
+                null,
+                markup.element,
+                renderedElement,
+              );
+          }
+          values[name] = createServerElement(html, render, {
+            label: name,
+            key: name,
+            renderedElement,
+          });
         }
         break;
       }
@@ -614,6 +629,25 @@ async function createFixture(
     );
     valueMetadata.set(stream, {type: 'canceled', first: items[0]});
     return stream;
+  }
+
+  function createStaticMarkup(name) {
+    const paragraphs = [];
+    let html = '<div class="fuzz-static">';
+    for (let i = 0; i < 8; i++) {
+      const text = 'Static paragraph ' + i + ' rendered by ' + name + '.';
+      paragraphs.push(ReactServer.createElement('p', {key: i}, text));
+      html += '<p>' + text + '</p>';
+    }
+    html += '</div>';
+    return {
+      element: ReactServer.createElement(
+        'div',
+        {className: 'fuzz-static'},
+        paragraphs,
+      ),
+      html,
+    };
   }
 
   function createHostElement(type, props, html) {
