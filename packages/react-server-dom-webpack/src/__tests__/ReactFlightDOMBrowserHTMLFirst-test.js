@@ -2744,10 +2744,10 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
     // the HTML comes in chunks: the shell, then one per completed boundary.
     // Like a framework, it rejects the htmlFirst thenable when Fizz reported
     // an error. Returns the browser payload and the HTML chunks.
-    function streamHTML(app, fizzOptions) {
+    function streamHTML(app, fizzOptions, flightOptions) {
       return serverAct(async () => {
         let failed = false;
-        const t = startTee(app);
+        const t = startTee(app, flightOptions);
         const htmlStream = await t.renderHTML({
           ...fizzOptions,
           onError(error) {
@@ -3522,6 +3522,151 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
             expect(visibleText(container)).toContain('static-table');
             expect(visibleText(container)).toContain('dynamic-text');
           },
+        );
+      });
+    });
+
+    describe('in development', () => {
+      // A stub is adopted while the server's debug info, console and errors
+      // are in the stream, or on a debug channel.
+      it('hydrates with a debug channel', async () => {
+        const Counter = clientExports(function Counter() {
+          return <button>count</button>;
+        });
+        function Page({title}) {
+          return (
+            <main>
+              <h1>{title + FILL}</h1>
+              <Counter />
+              <p>{'static-text' + FILL}</p>
+            </main>
+          );
+        }
+        let debugController;
+        const debugReadable = new ReadableStream({
+          start(controller) {
+            debugController = controller;
+          },
+        });
+        let debugBytes = 0;
+        const {main, html} = await renderWithTee(<Page title="debug-title" />, {
+          debugChannel: {
+            writable: new WritableStream({
+              write(chunk) {
+                debugBytes += chunk.length;
+                debugController.enqueue(chunk);
+              },
+              close() {
+                debugController.close();
+              },
+            }),
+          },
+        });
+        expect(main).toContain('$J');
+        expect(main).not.toContain('static-text');
+        // The debug info of the Server Component is not in the stream.
+        expect(main).not.toContain('"Page"');
+        expect(debugBytes > 0).toBe(__DEV__);
+        const {container, errors} = await hydrate(main, html, {
+          debugChannel: {readable: debugReadable},
+        });
+        expect(errors).toEqual([]);
+        expect(container.querySelector('p').textContent).toBe(
+          'static-text' + FILL,
+        );
+      });
+
+      it('replays the console of a Server Component that rendered a stub', async () => {
+        function Page() {
+          // The server logs it once, and in DEV the browser logs it again.
+          console.log('rendered-on-server');
+          return (
+            <main>
+              <p>{'static-text' + FILL}</p>
+            </main>
+          );
+        }
+        const {main, html} = await renderWithTee(<Page />);
+        expect(main).toContain('$J');
+        expect(main).not.toContain('static-text');
+        expect(main.includes('rendered-on-server')).toBe(__DEV__);
+        const consoleLog = jest
+          .spyOn(console, 'log')
+          .mockImplementation(() => {});
+        try {
+          const {container, errors} = await hydrate(main, html, {
+            replayConsoleLogs: true,
+          });
+          expect(errors).toEqual([]);
+          expect(container.querySelector('p').textContent).toBe(
+            'static-text' + FILL,
+          );
+          const replayed = consoleLog.mock.calls.filter(args =>
+            args.join(' ').includes('rendered-on-server'),
+          );
+          expect(replayed.length).toBe(__DEV__ ? 1 : 0);
+        } finally {
+          consoleLog.mockRestore();
+        }
+      });
+
+      it('shows a Server Component error next to stubs, which are adopted', async () => {
+        const Boundary = clientExports(
+          class Boundary extends React.Component {
+            state = {error: null};
+            static getDerivedStateFromError(error) {
+              return {error};
+            }
+            render() {
+              return this.state.error ? (
+                <i>{'failed: ' + (__DEV__ ? this.state.error.message : '')}</i>
+              ) : (
+                this.props.children
+              );
+            }
+          },
+        );
+        function Boom() {
+          throw new Error('server-boom');
+        }
+        const App = () => (
+          <main>
+            <h1>{'shell-text' + FILL}</h1>
+            <React.Suspense fallback={<i>loading</i>}>
+              <Boundary>
+                <Boom />
+              </Boundary>
+            </React.Suspense>
+            <p>{'static-after' + FILL}</p>
+          </main>
+        );
+        const serverErrors = [];
+        const {main, chunks} = await streamHTML(
+          <App />,
+          {onError() {}},
+          {
+            onError(error) {
+              serverErrors.push(error.message);
+              return 'digest-1';
+            },
+          },
+        );
+        expect(serverErrors).toEqual(['server-boom']);
+        expect(main).toContain('$J');
+        const {container, errors} = await hydrateStream(
+          main,
+          chunks,
+          chunks.length,
+          jest.fn(),
+        );
+        const text = container.querySelector('main').textContent;
+        expect(text).toContain('static-after' + FILL);
+        expect(text).toContain('failed: ' + (__DEV__ ? 'server-boom' : ''));
+        // The boundary caught the error.
+        const caught = errors.filter(e => !e.startsWith('recoverable'));
+        expect(caught.length).toBe(1);
+        expect(caught[0]).toContain(
+          __DEV__ ? 'server-boom' : 'Server Components render',
         );
       });
     });
