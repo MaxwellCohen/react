@@ -35,6 +35,7 @@ import {
   enableFizzExternalRuntime,
   enableSrcObject,
   enableFizzBlockingRender,
+  enableFizzDeclarativePatching,
   enableViewTransition,
   enableViewTransitionParentEnterExit,
 } from 'shared/ReactFeatureFlags';
@@ -86,6 +87,8 @@ import {
   completeSegment as completeSegmentFunction,
   formReplaying as formReplayingRuntime,
   markShellTime,
+  patchDeclarativeBoundaries as patchDeclarativeBoundariesFunction,
+  hoistDeclarativePatchStyles as hoistDeclarativePatchStylesFunction,
 } from './fizz-instruction-set/ReactDOMFizzInstructionSetInlineCodeStrings';
 
 import {getValueDescriptorExpectingObjectForWarning} from '../shared/ReactDOMResourceValidation';
@@ -125,16 +128,18 @@ const ScriptStreamingFormat: StreamingFormat = 0;
 const DataStreamingFormat: StreamingFormat = 1;
 
 export type InstructionState = number;
-const NothingSent /*                      */ = 0b000000000;
-const SentCompleteSegmentFunction /*      */ = 0b000000001;
-const SentCompleteBoundaryFunction /*     */ = 0b000000010;
-const SentClientRenderFunction /*         */ = 0b000000100;
-const SentStyleInsertionFunction /*       */ = 0b000001000;
-const SentFormReplayingRuntime /*         */ = 0b000010000;
-const SentCompletedShellId /*             */ = 0b000100000;
-const SentMarkShellTime /*                */ = 0b001000000;
-const NeedUpgradeToViewTransitions /*     */ = 0b010000000;
-const SentUpgradeToViewTransitions /*     */ = 0b100000000;
+const NothingSent /*                      */ = 0b00000000000;
+const SentCompleteSegmentFunction /*      */ = 0b00000000001;
+const SentCompleteBoundaryFunction /*     */ = 0b00000000010;
+const SentClientRenderFunction /*         */ = 0b00000000100;
+const SentStyleInsertionFunction /*       */ = 0b00000001000;
+const SentFormReplayingRuntime /*         */ = 0b00000010000;
+const SentCompletedShellId /*             */ = 0b00000100000;
+const SentMarkShellTime /*                */ = 0b00001000000;
+const NeedUpgradeToViewTransitions /*     */ = 0b00010000000;
+const SentUpgradeToViewTransitions /*     */ = 0b00100000000;
+const SentPatchDeclarativeFunction /*     */ = 0b01000000000;
+const SentPatchStyleHoistFunction /*      */ = 0b10000000000;
 
 type NonceOption =
   | string
@@ -229,6 +234,11 @@ export type RenderState = {
   // without sending an instruction to hoist them. we do that here
   stylesToHoist: boolean,
 
+  // Stream pending boundaries as <?start> ranges and complete them with <template for>.
+  declarativePatching: boolean,
+  // A patch in the current group needs $RPH, which the group's end has to define.
+  needDeclarativeStyleHoist: boolean,
+
   // We allow the legacy renderer to extend this object.
 
   ...
@@ -265,6 +275,8 @@ export type ResumableState = {
   nextFormID: number,
   streamingFormat: StreamingFormat,
   externalRuntimeConfig: string | BootstrapScriptDescriptor | void,
+  // The prerender's opt-in, which the resume has to use as well.
+  declarativePatching: boolean,
 
   // We carry the bootstrap intializers in resumable state in case we postpone in the shell
   // of a prerender. On resume we will reinitialize the bootstrap scripts if necessary.
@@ -396,6 +408,7 @@ export function createRenderState(
   importMap: ImportMap | void,
   onHeaders: void | ((headers: HeadersDescriptor) => void),
   maxHeadersLength: void | number,
+  declarativePatching?: boolean,
 ): RenderState {
   const nonceScript = typeof nonce === 'string' ? nonce : nonce && nonce.script;
   const inlineScriptWithNonce =
@@ -553,7 +566,14 @@ export function createRenderState(
     // like a module global for currently rendering boundary
     hoistableState: null,
     stylesToHoist: false,
+    declarativePatching:
+      enableFizzDeclarativePatching && declarativePatching === true,
+    needDeclarativeStyleHoist: false,
   };
+
+  if (enableFizzDeclarativePatching) {
+    resumableState.declarativePatching = declarativePatching === true;
+  }
 
   if (bootstrapScripts !== undefined) {
     for (let i = 0; i < bootstrapScripts.length; i++) {
@@ -685,6 +705,7 @@ export function resumeRenderState(
     undefined,
     undefined,
     undefined,
+    resumableState.declarativePatching,
   );
 }
 
@@ -708,6 +729,7 @@ export function createResumableState(
     nextFormID: 0,
     streamingFormat,
     externalRuntimeConfig,
+    declarativePatching: false,
     bootstrapScriptContent,
     bootstrapScripts,
     bootstrapModules,
@@ -4562,6 +4584,10 @@ function writeBootstrap(
   return true;
 }
 
+const patchDeclarativeCall = stringToPrecomputedChunk('$RP()');
+const armDeclarativePatchesData = stringToPrecomputedChunk(
+  '<template data-rpi=""></template><script></script>',
+);
 const shellTimeRuntimeScript = stringToPrecomputedChunk(markShellTime);
 
 function writeShellTimeInstruction(
@@ -4573,8 +4599,42 @@ function writeShellTimeInstruction(
     enableFizzExternalRuntime &&
     resumableState.streamingFormat !== ScriptStreamingFormat
   ) {
+    if (
+      enableFizzDeclarativePatching &&
+      renderState.declarativePatching &&
+      (resumableState.instructions & SentPatchDeclarativeFunction) ===
+        NothingSent
+    ) {
+      // Tells the external runtime to set up $RP where the patches will be appended.
+      // An empty script is never executed, but the parser delivers pending mutation
+      // records when it closes one, so the runtime sees the instruction, and takes
+      // the <?start> ranges away from the parser, before any patch is parsed.
+      resumableState.instructions |= SentPatchDeclarativeFunction;
+      return writeChunkAndReturn(destination, armDeclarativePatchesData);
+    }
     // External runtime always tracks the shell time in the runtime.
     return true;
+  }
+  if (enableFizzDeclarativePatching && renderState.declarativePatching) {
+    // $RP() takes the <?start> ranges away from the parser (so that reveals can be
+    // batched), observes the patches that follow and tracks the paint time of the
+    // shell.
+    if ((resumableState.instructions & SentMarkShellTime) !== NothingSent) {
+      return true;
+    }
+    resumableState.instructions |= SentMarkShellTime;
+    writeChunk(destination, renderState.startInlineScript);
+    writeCompletedShellIdAttribute(destination, resumableState);
+    writeChunk(destination, endOfStartTag);
+    if (
+      (resumableState.instructions & SentPatchDeclarativeFunction) ===
+      NothingSent
+    ) {
+      resumableState.instructions |= SentPatchDeclarativeFunction;
+      writeChunk(destination, patchDeclarativeFunction);
+    }
+    writeChunk(destination, patchDeclarativeCall);
+    return writeChunkAndReturn(destination, endInlineScript);
   }
   if ((resumableState.instructions & SentMarkShellTime) !== NothingSent) {
     // We already sent this instruction.
@@ -4705,20 +4765,147 @@ export function writeStartPendingSuspenseBoundary(
   writeChunk(destination, stringToChunk(id.toString(16)));
   return writeChunkAndReturn(destination, startPendingSuspenseBoundary2);
 }
-export function writeStartClientRenderedSuspenseBoundary(
+// Declarative patching (experimental). Pending boundaries emit their fallback as a
+// <?start name="B:n">…<?end> range and completion is a <template for="B:n"> that the
+// HTML parser applies itself, so no inline script (or nonce) is needed. The
+// <!--$?--> and <!--/$--> comments stay OUTSIDE the range so the comment node React
+// holds on to during hydration is never replaced. When scripts run, $RP takes the
+// ranges away from the parser to batch the reveals (see the instruction set).
+const startPendingDeclarativeBoundary1 = stringToPrecomputedChunk(
+  '<!--$?--><?start name="',
+);
+const startPendingDeclarativeBoundary2 = stringToPrecomputedChunk('">');
+const endPendingDeclarativeBoundary =
+  stringToPrecomputedChunk('<?end><!--/$-->');
+
+export function supportsDeclarativePatching(renderState: RenderState): boolean {
+  // Every boundary of an opted-in request is declarative, including the ones inside
+  // SVG/MathML (only $RP patches those, see writeStartDeclarativePatch).
+  return enableFizzDeclarativePatching && renderState.declarativePatching;
+}
+
+export function writeStartPendingDeclarativeBoundary(
   destination: Destination,
   renderState: RenderState,
+  id: number,
+): boolean {
+  writeChunk(destination, startPendingDeclarativeBoundary1);
+  writeChunk(destination, renderState.boundaryPrefix);
+  writeChunk(destination, stringToChunk(id.toString(16)));
+  return writeChunkAndReturn(destination, startPendingDeclarativeBoundary2);
+}
+
+export function writeEndPendingDeclarativeBoundary(
+  destination: Destination,
+): boolean {
+  return writeChunkAndReturn(destination, endPendingDeclarativeBoundary);
+}
+
+const startDeclarativePatch1 = stringToPrecomputedChunk('<template for="');
+const startDeclarativeScriptPatch1 = stringToPrecomputedChunk(
+  '<template data-rpf="',
+);
+const startDeclarativePatch2 = stringToPrecomputedChunk('">');
+const startDeclarativePatchSVG = stringToPrecomputedChunk('<svg>');
+const endDeclarativePatchSVG = stringToPrecomputedChunk('</svg>');
+const startDeclarativePatchMathML = stringToPrecomputedChunk('<math>');
+const endDeclarativePatchMathML = stringToPrecomputedChunk('</math>');
+const endDeclarativePatch = stringToPrecomputedChunk('</template>');
+const declarativeStyleOpen1 = stringToPrecomputedChunk(' data-precedence="');
+const declarativeStyleOpen2 = stringToPrecomputedChunk('" data-href="');
+const declarativeStyleOpen3 = stringToPrecomputedChunk('">');
+
+export function writeStartDeclarativePatch(
+  destination: Destination,
+  renderState: RenderState,
+  id: number,
+  hoistableState: HoistableState,
+  formatContext: FormatContext,
+): boolean {
+  // Stylesheets that gate the reveal on the script path are written as render-blocking
+  // links in front of the patch. The parser stalls at a stylesheet link in the body
+  // until it has loaded, so the fallback stays visible meanwhile. Inside the template
+  // the stall would happen after the fallback was already cleared. Without scripts the
+  // link is ordered by when it streamed instead of by precedence. $RPH reorders it.
+  hoistableState.stylesheets.forEach(resource => {
+    if (resource.state === PREAMBLE || resource.state === LATE) {
+      // Already in the shell, or already emitted by an earlier boundary.
+      return;
+    }
+    // Same attributes as a stylesheet in the shell (crossorigin, integrity, media…).
+    pushLinkImpl(stylesheetFlushingQueue, {
+      ...resource.props,
+      blocking: 'render',
+    });
+    for (let i = 0; i < stylesheetFlushingQueue.length; i++) {
+      writeChunk(destination, stylesheetFlushingQueue[i]);
+    }
+    stylesheetFlushingQueue.length = 0;
+    resource.state = LATE;
+    // $RP needs the helper that hoists it.
+    renderState.needDeclarativeStyleHoist = true;
+  });
+
+  const insertionMode = formatContext.insertionMode;
+  if (insertionMode === SVG_MODE || insertionMode === MATHML_MODE) {
+    // Template content is parsed as HTML, so SVG or MathML content is wrapped in an
+    // <svg> or <math> element that puts the parser in the right namespace, like a
+    // segment of the script path (see writeStartSegment). A parser that applies the
+    // patch itself would insert that wrapper too, so this is written in the form
+    // that only $RP applies. $RP inserts the children of the wrapper.
+    writeChunk(destination, startDeclarativeScriptPatch1);
+  } else {
+    writeChunk(destination, startDeclarativePatch1);
+  }
+  writeChunk(destination, renderState.boundaryPrefix);
+  writeChunk(destination, stringToChunk(id.toString(16)));
+  writeChunk(destination, startDeclarativePatch2);
+
+  // Late <style> tags are written inline (no media="not all" + hoisting script).
+  // A parser that applies the patch itself leaves them at the patch location. $RPH
+  // moves them into precedence order.
+  hoistableState.styles.forEach(styleQueue => {
+    const rules = styleQueue.rules;
+    const hrefs = styleQueue.hrefs;
+    if (hrefs.length === 0) {
+      return;
+    }
+    renderState.needDeclarativeStyleHoist = true;
+    writeChunk(destination, renderState.startInlineStyle);
+    writeChunk(destination, declarativeStyleOpen1);
+    writeChunk(destination, styleQueue.precedence);
+    writeChunk(destination, declarativeStyleOpen2);
+    let i = 0;
+    for (; i < hrefs.length - 1; i++) {
+      writeChunk(destination, hrefs[i]);
+      writeChunk(destination, spaceSeparator);
+    }
+    writeChunk(destination, hrefs[i]);
+    writeChunk(destination, declarativeStyleOpen3);
+    for (i = 0; i < rules.length; i++) {
+      writeChunk(destination, rules[i]);
+    }
+    writeChunk(destination, lateStyleTagTemplateClose);
+    rules.length = 0;
+    hrefs.length = 0;
+  });
+
+  // The wrapper comes last, after the styles, so that it is the last child.
+  if (insertionMode === SVG_MODE) {
+    writeChunk(destination, startDeclarativePatchSVG);
+  } else if (insertionMode === MATHML_MODE) {
+    writeChunk(destination, startDeclarativePatchMathML);
+  }
+  return true;
+}
+
+function writeClientRenderedErrorAttributes(
+  destination: Destination,
   errorDigest: ?string,
   errorMessage: ?string,
   errorStack: ?string,
   errorComponentStack: ?string,
-): boolean {
-  let result;
-  result = writeChunkAndReturn(
-    destination,
-    startClientRenderedSuspenseBoundary,
-  );
-  writeChunk(destination, clientRenderedSuspenseBoundaryError1);
+): void {
   if (errorDigest != null) {
     writeChunk(destination, clientRenderedSuspenseBoundaryError1A);
     writeChunk(destination, stringToChunk(escapeTextForBrowser(errorDigest)));
@@ -4759,6 +4946,143 @@ export function writeStartClientRenderedSuspenseBoundary(
       );
     }
   }
+}
+
+// There is no $RX script to flip a pending boundary to client rendered, and the
+// <?start> range can't be told to stop waiting, so an errored declarative boundary is
+// signalled by an inert marker that carries the same data-* error attributes as the
+// <template data-dgst> a shell-time client rendered boundary has. The client's
+// hydration observer picks it up by id; before hydration it changes nothing visible.
+const declarativeClientRenderedMarker1 = stringToPrecomputedChunk(
+  '<template data-rcr id="E:',
+);
+const declarativeClientRenderedMarker2 = stringToPrecomputedChunk('"');
+
+export function writeDeclarativeClientRenderedBoundary(
+  destination: Destination,
+  renderState: RenderState,
+  id: number,
+  errorDigest: ?string,
+  errorMessage: ?string,
+  errorStack: ?string,
+  errorComponentStack: ?string,
+): boolean {
+  writeChunk(destination, declarativeClientRenderedMarker1);
+  writeChunk(destination, renderState.boundaryPrefix);
+  writeChunk(destination, stringToChunk(id.toString(16)));
+  writeChunk(destination, declarativeClientRenderedMarker2);
+  writeClientRenderedErrorAttributes(
+    destination,
+    errorDigest,
+    errorMessage,
+    errorStack,
+    errorComponentStack,
+  );
+  return writeChunkAndReturn(destination, clientRenderedSuspenseBoundaryError2);
+}
+
+const patchDeclarativeFunction = stringToChunk(
+  patchDeclarativeBoundariesFunction,
+);
+const patchDeclarativeStyleHoistFunction = stringToChunk(
+  hoistDeclarativePatchStylesFunction,
+);
+// An empty comment. Everything before it has been parsed completely.
+const patchDeclarativeSentinel = stringToPrecomputedChunk('<!---->');
+const patchDeclarativeSeparator = stringToPrecomputedChunk(';');
+
+// Ends a group of <template for> patches. The $RP runtime observes the patches
+// themselves, so most groups end with a sentinel and need no script (and no nonce).
+// A group ends with a script that calls $RP() instead when that script has to define
+// a helper that the group needs first.
+export function writeDeclarativePatchSentinel(
+  destination: Destination,
+  resumableState: ResumableState,
+  renderState: RenderState,
+): boolean {
+  const scriptFormat =
+    !enableFizzExternalRuntime ||
+    resumableState.streamingFormat === ScriptStreamingFormat;
+  const instructions = resumableState.instructions;
+  const needFunction =
+    (instructions & SentPatchDeclarativeFunction) === NothingSent;
+  const needStyleHoist =
+    renderState.needDeclarativeStyleHoist &&
+    (instructions & SentPatchStyleHoistFunction) === NothingSent;
+  const needViewTransitions =
+    enableViewTransition &&
+    (instructions & NeedUpgradeToViewTransitions) !== NothingSent &&
+    (instructions & SentUpgradeToViewTransitions) === NothingSent;
+  renderState.needDeclarativeStyleHoist = false;
+  if (
+    !scriptFormat ||
+    !(needFunction || needStyleHoist || needViewTransitions)
+  ) {
+    // The external runtime has every helper, and can not run an inline script.
+    return writeChunkAndReturn(destination, patchDeclarativeSentinel);
+  }
+  writeChunk(destination, renderState.startInlineScript);
+  writeChunk(destination, endOfStartTag);
+  if (needFunction) {
+    // The shell did not set up $RP (it was flushed by a prerender without this
+    // instruction). The first call sets up, the one below queues the group.
+    resumableState.instructions |= SentPatchDeclarativeFunction;
+    writeChunk(destination, patchDeclarativeFunction);
+    writeChunk(destination, patchDeclarativeCall);
+    writeChunk(destination, patchDeclarativeSeparator);
+  }
+  if (needStyleHoist) {
+    resumableState.instructions |= SentPatchStyleHoistFunction;
+    writeChunk(destination, patchDeclarativeStyleHoistFunction);
+  }
+  if (needViewTransitions) {
+    // $RP reveals with $RV, so this is the same upgrade as for $RC.
+    resumableState.instructions |= SentUpgradeToViewTransitions;
+    writeChunk(
+      destination,
+      completeBoundaryUpgradeToViewTransitionsInstruction,
+    );
+  }
+  writeChunk(destination, patchDeclarativeCall);
+  return writeChunkAndReturn(destination, endInlineScript);
+}
+
+export function writeEndDeclarativePatch(
+  destination: Destination,
+  renderState: RenderState,
+  formatContext: FormatContext,
+): boolean {
+  // Closes the wrapper that writeStartDeclarativePatch opened.
+  if (formatContext.insertionMode === SVG_MODE) {
+    writeChunk(destination, endDeclarativePatchSVG);
+  } else if (formatContext.insertionMode === MATHML_MODE) {
+    writeChunk(destination, endDeclarativePatchMathML);
+  }
+  const writeMore = writeChunkAndReturn(destination, endDeclarativePatch);
+  return writeBootstrap(destination, renderState) && writeMore;
+}
+
+export function writeStartClientRenderedSuspenseBoundary(
+  destination: Destination,
+  renderState: RenderState,
+  errorDigest: ?string,
+  errorMessage: ?string,
+  errorStack: ?string,
+  errorComponentStack: ?string,
+): boolean {
+  let result;
+  result = writeChunkAndReturn(
+    destination,
+    startClientRenderedSuspenseBoundary,
+  );
+  writeChunk(destination, clientRenderedSuspenseBoundaryError1);
+  writeClientRenderedErrorAttributes(
+    destination,
+    errorDigest,
+    errorMessage,
+    errorStack,
+    errorComponentStack,
+  );
   result = writeChunkAndReturn(
     destination,
     clientRenderedSuspenseBoundaryError2,

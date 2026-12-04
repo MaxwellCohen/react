@@ -5456,6 +5456,157 @@ describe('ReactDOMFizzServer', () => {
     });
   });
 
+  // @gate enableFizzDeclarativePatching
+  it('streams boundaries as declarative patches with the inline runtime', async () => {
+    function App() {
+      return (
+        <html>
+          <body>
+            <Suspense fallback={<span>Loading A</span>}>
+              <span>
+                <AsyncText text="A" />
+              </span>
+            </Suspense>
+            <Suspense fallback={<span>Loading B</span>}>
+              <span>
+                <AsyncText text="B" />
+                <Suspense fallback={<span>Loading C</span>}>
+                  <span>
+                    <AsyncText text="C" />
+                  </span>
+                </Suspense>
+              </span>
+            </Suspense>
+          </body>
+        </html>
+      );
+    }
+
+    await act(() => {
+      const {pipe} = renderToPipeableStream(<App />, {
+        unstable_declarativePatching: true,
+        // The next test uses the external runtime where the config does.
+        unstable_externalRuntimeSrc: undefined,
+      });
+      pipe(writable);
+    });
+    // The fallbacks are ranges that a <template for> replaces.
+    expect(document.body.innerHTML).toContain(
+      '<!--$?--><!--?start name="B:0"-->',
+    );
+    expect(document.body.innerHTML).not.toContain('<template id="B:');
+    expect(getVisibleChildren(document.body)).toEqual([
+      <span>Loading A</span>,
+      <span>Loading B</span>,
+    ]);
+
+    await act(() => {
+      resolveText('B');
+    });
+    expect(getVisibleChildren(document.body)).toEqual([
+      <span>Loading A</span>,
+      <span>
+        B<span>Loading C</span>
+      </span>,
+    ]);
+
+    await act(() => {
+      resolveText('A');
+      resolveText('C');
+    });
+    expect(getVisibleChildren(document.body)).toEqual([
+      <span>A</span>,
+      <span>
+        B<span>C</span>
+      </span>,
+    ]);
+    expect(document.querySelectorAll('template[for]').length).toBe(0);
+    expect(document.querySelector('script[src]')).toBe(null);
+
+    const span = document.body.querySelector('span');
+    const recoverableErrors = [];
+    ReactDOMClient.hydrateRoot(document, <App />, {
+      onRecoverableError(error) {
+        recoverableErrors.push(error.message);
+      },
+    });
+    await waitForAll([]);
+    expect(recoverableErrors).toEqual([]);
+    expect(document.body.querySelector('span')).toBe(span);
+    expect(getVisibleChildren(document.body)).toEqual([
+      <span>A</span>,
+      <span>
+        B<span>C</span>
+      </span>,
+    ]);
+  });
+
+  // @gate enableFizzDeclarativePatching
+  it('reveals and client renders declarative boundaries', async () => {
+    function App({isClient}) {
+      return (
+        <html>
+          <body>
+            <Suspense fallback={<span>Loading</span>}>
+              <span>
+                {isClient ? <Text text="A" /> : <AsyncText text="A" />}
+              </span>
+            </Suspense>
+            <Suspense fallback={<span>Loading B</span>}>
+              <span>
+                <AsyncText text="B" />
+              </span>
+            </Suspense>
+          </body>
+        </html>
+      );
+    }
+
+    const errors = [];
+    await act(() => {
+      const {pipe} = renderToPipeableStream(<App />, {
+        unstable_declarativePatching: true,
+        onError(x) {
+          errors.push(x.message);
+        },
+      });
+      pipe(writable);
+    });
+    expect(document.body.innerHTML).toContain('<!--?start name="B:0"-->');
+    expect(getVisibleChildren(document.body)).toEqual([
+      <span>Loading</span>,
+      <span>Loading B</span>,
+    ]);
+
+    await act(() => {
+      rejectText('A', new Error('Oops'));
+      resolveText('B');
+    });
+    expect(errors).toEqual(['Oops']);
+    // The fallback stays until React client renders the boundary.
+    expect(getVisibleChildren(document.body)).toEqual([
+      <span>Loading</span>,
+      <span>B</span>,
+    ]);
+
+    const recoverableErrors = [];
+    ReactDOMClient.hydrateRoot(document, <App isClient={true} />, {
+      onRecoverableError(error) {
+        recoverableErrors.push(error.message);
+      },
+    });
+    await waitForAll([]);
+    expect(recoverableErrors).toEqual([
+      __DEV__
+        ? 'Switched to client rendering because the server rendering errored:\n\nOops'
+        : 'The server could not finish this Suspense boundary, likely due to an error during server rendering. Switched to client rendering.',
+    ]);
+    expect(getVisibleChildren(document.body)).toEqual([
+      <span>A</span>,
+      <span>B</span>,
+    ]);
+  });
+
   // @gate enableFizzExternalRuntime
   it('supports option to load runtime as an external script', async () => {
     await act(() => {

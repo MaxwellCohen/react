@@ -84,6 +84,8 @@ export type RenderState = {
     style: string | void,
   },
   stylesToHoist: boolean,
+  declarativePatching: boolean,
+  needDeclarativeStyleHoist: boolean,
   // This is an extra field for the legacy renderer
   generateStaticMarkup: boolean,
 };
@@ -128,6 +130,8 @@ export function createRenderState(
     preloads: renderState.preloads,
     nonce: renderState.nonce,
     stylesToHoist: renderState.stylesToHoist,
+    declarativePatching: false,
+    needDeclarativeStyleHoist: false,
 
     // This is an extra field for the legacy renderer
     generateStaticMarkup,
@@ -165,6 +169,13 @@ export {
   writeClientRenderBoundaryInstruction,
   writeStartPendingSuspenseBoundary,
   writeEndPendingSuspenseBoundary,
+  supportsDeclarativePatching,
+  writeStartPendingDeclarativeBoundary,
+  writeEndPendingDeclarativeBoundary,
+  writeStartDeclarativePatch,
+  writeEndDeclarativePatch,
+  writeDeclarativeClientRenderedBoundary,
+  writeDeclarativePatchSentinel,
   writeHoistablesForBoundary,
   writePlaceholder,
   writeCompletedRoot,

@@ -95,5 +95,16 @@ function handleNode(node_: Node) {
   } else if (dataset['rsi'] != null) {
     window['$RS'](dataset['sid'], dataset['pid']);
     node.remove();
+  } else if (dataset['rpi'] != null) {
+    // Written after the shell of a request with declarative patching. The patches
+    // are appended where this instruction is.
+    const parent = node.parentNode;
+    node.remove();
+    // This runtime is loaded async. A patch that was parsed before it ran may have
+    // been applied by the parser, which leaves the late styles it carries in place.
+    window['$RPH'](
+      document.querySelectorAll('body style[data-precedence]:not([media])'),
+    );
+    window['$RP'](parent);
   }
 }

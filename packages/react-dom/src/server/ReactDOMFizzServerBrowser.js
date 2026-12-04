@@ -60,6 +60,7 @@ type Options = {
   formState?: ReactFormState<any, any> | null,
   onHeaders?: (headers: Headers) => void,
   maxHeadersLength?: number,
+  unstable_declarativePatching?: boolean,
 };
 
 type ResumeOptions = {
@@ -140,6 +141,7 @@ function renderToReadableStream(
         options ? options.importMap : undefined,
         onHeadersImpl,
         options ? options.maxHeadersLength : undefined,
+        options ? options.unstable_declarativePatching : undefined,
       ),
       createRootFormatContext(options ? options.namespaceURI : undefined),
       options ? options.progressiveChunkSize : undefined,

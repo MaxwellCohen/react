@@ -33,6 +33,7 @@ export const {
   enableScrollEndPolyfill,
   enableInternalInstanceMap,
   enableViewTransitionParentEnterExit,
+  enableFizzDeclarativePatching,
 } = dynamicFeatureFlags;
 
 // On WWW, __EXPERIMENTAL__ is used for a new modern build.
@@ -88,7 +89,6 @@ export const enableLegacyHidden: boolean = true;
 export const disableTextareaChildren = __EXPERIMENTAL__;
 
 export const enableFizzExternalRuntime: boolean = true;
-
 export const passChildrenWhenCloningPersistedNodes: boolean = false;
 
 export const disableClientCache: boolean = true;

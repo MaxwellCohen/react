@@ -7,7 +7,9 @@ import {
   completeBoundary,
   completeBoundaryWithStyles,
   completeSegment,
+  hoistDeclarativePatchStyles,
   listenToFormSubmissionsForReplaying,
+  patchDeclarativeBoundaries,
   revealCompletedBoundaries,
   revealCompletedBoundariesWithViewTransitions,
 } from './ReactDOMFizzInstructionSetShared';
@@ -24,6 +26,8 @@ window['$RV'] = revealCompletedBoundariesWithViewTransitions.bind(
 window['$RC'] = completeBoundary;
 window['$RR'] = completeBoundaryWithStyles;
 window['$RS'] = completeSegment;
+window['$RPH'] = hoistDeclarativePatchStyles;
+window['$RP'] = patchDeclarativeBoundaries;
 
 listenToFormSubmissionsForReplaying();
 

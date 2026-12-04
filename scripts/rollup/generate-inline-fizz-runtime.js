@@ -38,6 +38,23 @@ const config = [
     exportName: 'completeSegment',
   },
   {
+    entry: 'ReactDOMFizzInlinePatchBoundary.js',
+    exportName: 'patchDeclarativeBoundaries',
+    // Its helpers and its state are top-level names. Keep them out of the global
+    // scope so the View Transitions upgrade script (also minified to top-level
+    // names) cannot overwrite them.
+    wrap: true,
+    // It reads these before anything has defined them, and a bare read of an
+    // undeclared global throws.
+    globals: '$RT,$RPH',
+  },
+  {
+    entry: 'ReactDOMFizzInlinePatchBoundaryStyles.js',
+    exportName: 'hoistDeclarativePatchStyles',
+    // It has state too.
+    wrap: true,
+  },
+  {
     entry: 'ReactDOMFizzInlineFormReplaying.js',
     exportName: 'formReplaying',
   },
@@ -47,7 +64,7 @@ const prettierConfig = require('../../.prettierrc.js');
 
 async function main() {
   const exportStatements = await Promise.all(
-    config.map(async ({entry, exportName}) => {
+    config.map(async ({entry, exportName, wrap, globals}) => {
       const fullEntryPath = instructionDir + '/' + entry;
       const compiler = new ClosureCompiler({
         entry_point: fullEntryPath,
@@ -74,7 +91,11 @@ async function main() {
         });
       });
 
-      return `export const ${exportName} = ${JSON.stringify(code.trim().replace('\n', ''))};`;
+      const trimmed = code.trim().replace('\n', '');
+      return `export const ${exportName} = ${JSON.stringify(
+        (globals ? 'var ' + globals + ';' : '') +
+          (wrap ? '(()=>{' + trimmed + '})();' : trimmed)
+      )};`;
     })
   );
 
