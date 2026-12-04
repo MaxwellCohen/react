@@ -588,6 +588,18 @@ describe('$RP runtime (polyfill path)', () => {
     expect(document.body.textContent).toBe('AB');
   });
 
+  it('reveals in a hidden tab, where animation frames never fire', () => {
+    window.requestAnimationFrame = () => {};
+    shell(pending('B:a', 'fa'));
+    // The shell has not painted, so $RT is never set.
+    stream('<template for="B:a">A</template>');
+    window.$RP();
+    jest.advanceTimersByTime(200);
+    expect(document.body.textContent).toBe('fa');
+    jest.advanceTimersByTime(100);
+    expect(document.body.textContent).toBe('A');
+  });
+
   it('calls _reactRetry after replacing a range', () => {
     shell(pending('B:a', 'fb'));
     const start = document.body.firstChild;
