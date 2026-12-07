@@ -629,7 +629,7 @@ export function renderWithHooks<Props, SecondArg>(
         // They look at what committed when the render was saved, so that
         // something committing since does not count as going back.
         (current === null ||
-          (suspended.updateLanes === getUpdateLanes() &&
+          (hasSameUpdates(suspended, getUpdateLanes()) &&
             !hasPropGoneBack(
               suspended.props,
               suspended.committedProps,
@@ -844,6 +844,8 @@ function finishRenderingHooks<Props, SecondArg>(
   thenableState = null;
   if (enableSuspendedMemoReuse) {
     nextReusableHook = reusableHook = reusableHooksStart = null;
+    hookFromEarlierPass = false;
+    memoCachePass = 0;
   }
 
   if (didRenderTooFewHooks) {
@@ -1230,10 +1232,10 @@ function findSuspendedRender(
     for (let i = bucket.length - 1; i >= 0; i--) {
       const suspended = bucket[i];
       if (
-        (holder !== root || includesSomeLane(suspended.lanes, lanes)) &&
+        (holder !== root || isSuspendedRenderInLanes(suspended, lanes)) &&
         isSamePosition(suspended.fiber, fiber)
       ) {
-        if (suspended.updateLanes === updateLanes) {
+        if (hasSameUpdates(suspended, updateLanes)) {
           return suspended;
         }
         if (mostRecent === null && !sameUpdatesOnly) {
@@ -1243,6 +1245,68 @@ function findSuspendedRender(
     }
   }
   return mostRecent;
+}
+
+// Every decision about which lanes a saved render belongs to goes through the
+// helpers below, so that saving, finding and dropping cannot drift apart.
+
+// Whether a render in these lanes can start from a render saved on the root.
+function isSuspendedRenderInLanes(
+  suspended: SuspendedRender,
+  lanes: Lanes,
+): boolean {
+  return includesSomeLane(suspended.lanes, lanes);
+}
+
+// Whether the lanes that rendered a render saved on the root are all still
+// pending. Once one of them commits or is given up, it can no longer be the
+// same render.
+function isSuspendedRenderPending(
+  suspended: SuspendedRender,
+  remainingLanes: Lanes,
+): boolean {
+  return isSubsetOfLanes(remainingLanes, suspended.lanes);
+}
+
+// Whether a saved render processed the same updates as the render at this
+// point of the tree, which processes the updates of `updateLanes`.
+function hasSameUpdates(
+  suspended: SuspendedRender,
+  updateLanes: Lanes,
+): boolean {
+  return suspended.updateLanes === updateLanes;
+}
+
+// Drops the renders saved on the root whose lanes committed or were given up,
+// and forgets Activity instances that no longer hold any.
+export function dropFinishedSuspendedRenders(
+  root: FiberRoot,
+  remainingLanes: Lanes,
+): void {
+  const suspendedRenders = root._suspendedRenders;
+  if (suspendedRenders != null) {
+    const stillPending: Map<number, Array<SuspendedRender>> = new Map();
+    suspendedRenders.forEach((bucket, hash) => {
+      const kept = bucket.filter(suspended =>
+        isSuspendedRenderPending(suspended, remainingLanes),
+      );
+      if (kept.length > 0) {
+        stillPending.set(hash, kept);
+      }
+    });
+    root._suspendedRenders = stillPending.size > 0 ? stillPending : null;
+  }
+  const activityInstances = root._activitySuspendedRenders;
+  if (activityInstances != null) {
+    activityInstances.forEach(instance => {
+      if (instance._suspendedRenders == null) {
+        activityInstances.delete(instance);
+      }
+    });
+    if (activityInstances.size === 0) {
+      root._activitySuspendedRenders = null;
+    }
+  }
 }
 
 // The lanes of the updates that a render at this point of the tree processes.
@@ -1284,6 +1348,12 @@ function hasPropGoneBack(
 
 // Whether the state of this component is still what the suspended render had:
 // no update has been added since, and no later render computed another state.
+//
+// This can miss an update dispatched while a render was paused: until the
+// render finishes, it waits in the concurrent queue, not in `queue.pending`.
+// It can also trust a `lastRenderedState` written by a render that was thrown
+// away. Both are fine because this only picks which cache to start from: a
+// saved value is still only used where its own deps match.
 function hasSameState(
   suspendedHook: Hook | null,
   committedHook: Hook | null,
@@ -1362,6 +1432,10 @@ function getSuspendedRendersHolder(
 // The outermost hidden Offscreen that is being rendered, such as the content of
 // a hidden Activity. If it suspends it is not committed, and its content is
 // rendered again when it resolves or when it becomes visible.
+// TODO: Only the nearest shell is checked. A visible Activity inside a hidden
+// one is the nearest shell, so a render that suspends inside it is saved on the
+// root and dropped when its lanes commit, instead of staying with the hidden
+// content. That only costs reuse when the outer Activity is revealed.
 function getHiddenOffscreen(): Fiber | null {
   const shell = getShellBoundary();
   return shell !== null &&
@@ -1549,6 +1623,8 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   thenableState = null;
   if (enableSuspendedMemoReuse) {
     nextReusableHook = reusableHook = reusableHooksStart = null;
+    hookFromEarlierPass = false;
+    memoCachePass = 0;
   }
 }
 
