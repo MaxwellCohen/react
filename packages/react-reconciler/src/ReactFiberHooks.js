@@ -1432,10 +1432,10 @@ function getSuspendedRendersHolder(
 // The outermost hidden Offscreen that is being rendered, such as the content of
 // a hidden Activity. If it suspends it is not committed, and its content is
 // rendered again when it resolves or when it becomes visible.
-// TODO: Only the nearest shell is checked. A visible Activity inside a hidden
-// one is the nearest shell, so a render that suspends inside it is saved on the
-// root and dropped when its lanes commit, instead of staying with the hidden
-// content. That only costs reuse when the outer Activity is revealed.
+// Only the nearest shell is checked. A visible Activity inside a hidden one is
+// the nearest shell, so a render that suspends inside it is saved on the root
+// instead of on the hidden Activity. It is still reused when the outer Activity
+// is revealed (see the nested Activity test).
 function getHiddenOffscreen(): Fiber | null {
   const shell = getShellBoundary();
   return shell !== null &&

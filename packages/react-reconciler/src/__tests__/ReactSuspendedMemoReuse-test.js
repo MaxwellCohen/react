@@ -1813,6 +1813,29 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse
+  it('showing a hidden Activity with a visible Activity inside while its prerender is pending does not request again', async () => {
+    const root = ReactNoop.createRoot();
+    await act(() =>
+      root.render(
+        activity('hidden', activity('visible', <AsyncText text="A" />)),
+      ),
+    );
+    assertLog(['Async text requested [A]']);
+
+    await act(() =>
+      root.render(
+        activity('visible', activity('visible', <AsyncText text="A" />)),
+      ),
+    );
+    assertLog([]);
+    expect(root).toMatchRenderedOutput(null);
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A']);
+    expect(root).toMatchRenderedOutput('A');
+  });
+
+  // @gate enableSuspendedMemoReuse
   it('showing an Activity with a setState while its prerender is pending does not request again', async () => {
     let setVisible;
     function App() {
