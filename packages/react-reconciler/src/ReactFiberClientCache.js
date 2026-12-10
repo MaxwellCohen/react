@@ -378,7 +378,7 @@ export function resetClientCacheForRender(lanes: Lanes): void {
   renderScope = null;
 }
 
-function getRenderScope(): ClientCacheScope {
+export function getRenderScope(): ClientCacheScope {
   let scope = renderScope;
   if (scope === null) {
     scope = renderScope = {

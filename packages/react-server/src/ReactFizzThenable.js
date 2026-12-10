@@ -21,7 +21,9 @@ import type {ComponentStackNode} from './ReactFizzComponentStack';
 import noop from 'shared/noop';
 import {currentTaskInDEV} from './ReactFizzCurrentTask';
 
-export opaque type ThenableState = Array<Thenable<any>>;
+export opaque type ThenableState: $ReadOnlyArray<Thenable<any>> = Array<
+  Thenable<any>,
+>;
 
 // An error that is thrown (e.g. by `use`) to trigger Suspense. If we
 // detect this is caught by userspace, we'll log a warning in development.
