@@ -3291,7 +3291,8 @@ function updateCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
   const nextDeps = deps === undefined ? null : deps;
   const prevState = hook.memoizedState;
   if (nextDeps !== null) {
-    if (areHookInputsEqual(nextDeps, prevState[1])) {
+    const prevDeps: Array<mixed> | null = prevState[1];
+    if (areHookInputsEqual(nextDeps, prevDeps)) {
       return prevState[0];
     }
     if (enableSuspendedMemoReuse) {
@@ -3355,7 +3356,8 @@ function updateMemo<T>(
   const prevState = hook.memoizedState;
   // Assume these are defined. If they're not, areHookInputsEqual will warn.
   if (nextDeps !== null) {
-    if (areHookInputsEqual(nextDeps, prevState[1])) {
+    const prevDeps: Array<mixed> | null = prevState[1];
+    if (areHookInputsEqual(nextDeps, prevDeps)) {
       return prevState[0];
     }
     if (enableSuspendedMemoReuse) {
