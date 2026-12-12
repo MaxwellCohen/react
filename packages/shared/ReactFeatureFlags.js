@@ -139,7 +139,7 @@ export const enableNoCloningMemoCache: boolean = false;
 
 // Reuse useMemo values and React Compiler memo caches across render attempts
 // that suspended before committing, on mount and on update. On the client, the
-// renders are kept where client caches are, so this needs !disableClientCache.
+// renders are kept in lane storage, so this needs !disableClientCache.
 export const enableSuspendedMemoReuse: boolean = __EXPERIMENTAL__;
 
 // Test in www before enabling in open source.

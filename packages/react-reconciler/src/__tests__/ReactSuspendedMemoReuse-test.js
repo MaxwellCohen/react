@@ -1951,19 +1951,22 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse
-  it('keeps what a hidden Activity saves on its instance until it commits visible', async () => {
+  it('keeps what a hidden Activity saves in its lane storage until it commits visible', async () => {
     const root = ReactNoop.createRoot();
-    const getInstance = () => root._fiberRoot.current.child.child.stateNode;
+    const getLaneStorage = () => {
+      const state = root._fiberRoot.current.child.child.memoizedState;
+      return state === null ? null : state.laneStorage;
+    };
     await act(() => root.render(activity('hidden', <AsyncText text="A" />)));
     assertLog(['Async text requested [A]']);
-    // Saved with the Activity's client caches.
-    expect(getInstance()._clientCaches).not.toBe(null);
+    // Saved in the hidden Activity's own lane storage.
+    expect(getLaneStorage()).not.toBe(null);
 
     await act(() => resolveTextRequests('A'));
     assertLog(['A']);
     await act(() => root.render(activity('visible', <AsyncText text="A" />)));
     assertLog(['A']);
-    expect(getInstance()._clientCaches).toBe(null);
+    expect(getLaneStorage()).toBe(null);
   });
 
   // @gate enableSuspendedMemoReuse
@@ -2268,5 +2271,74 @@ describe('ReactSuspendedMemoReuse', () => {
     await act(() => resolveTextRequests('A'));
     assertLog(['Label!', 'A']);
     expect(root).toMatchRenderedOutput('Label!A');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Stores
+
+  // @gate enableSuspendedMemoReuse && enableStore
+  it('does not reuse a memo whose store input changed between attempts', async () => {
+    const id = React.unstable_createStore('A');
+    function Reader() {
+      return <AsyncText text={use(id)} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<Reader />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+
+    await act(() => id.update('B'));
+    assertLog(['Async text requested [B]']);
+
+    await act(() => resolveTextRequests('A'));
+    assertLog([]);
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B']);
+    expect(root).toMatchRenderedOutput('B');
+  });
+
+  // @gate enableSuspendedMemoReuse && enableStore
+  it('reuses a memo when an unrelated store changes between attempts', async () => {
+    const id = React.unstable_createStore('A');
+    const other = React.unstable_createStore(0);
+    function Reader() {
+      const count = use(other);
+      const text = use(id);
+      const promise = useMemo(() => getAsyncText(text), [text]);
+      return <Text text={use(promise) + count} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<Reader />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+
+    await act(() => other.update(1));
+    assertLog([]);
+
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A1']);
+    expect(root).toMatchRenderedOutput('A1');
+  });
+
+  // @gate enableSuspendedMemoReuse && enableStore
+  it('does not show a stale store value when a Transition retries after the store changed', async () => {
+    const id = React.unstable_createStore('A');
+    function Reader() {
+      return <AsyncText text={use(id)} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(<Text text="Shell" />));
+    assertLog(['Shell']);
+
+    await act(() => startTransition(() => root.render(<Reader />)));
+    assertLog(['Async text requested [A]']);
+    expect(root).toMatchRenderedOutput('Shell');
+
+    await act(() => id.update('B'));
+    assertLog(['Async text requested [B]']);
+    await act(() => resolveTextRequests('A'));
+    assertLog([]);
+    expect(root).toMatchRenderedOutput('Shell');
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B']);
+    expect(root).toMatchRenderedOutput('B');
   });
 });

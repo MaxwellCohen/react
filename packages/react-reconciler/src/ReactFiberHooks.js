@@ -78,13 +78,8 @@ import {
   ContinuousEventPriority,
   higherEventPriority,
 } from './ReactEventPriorities';
+import {readContext, checkIfContextChanged} from './ReactFiberNewContext';
 import {
-  readContext,
-  checkIfContextChanged,
-  peekLastContextDependency,
-} from './ReactFiberNewContext';
-import {
-  HostRoot,
   HostComponent,
   FunctionComponent,
   ForwardRef,
@@ -1132,7 +1127,9 @@ function resumeSuspendedRender(current: Fiber | null, props: any): boolean {
   // memoized values whose deps still match.
   const replay =
     current === null ||
-    (saved.updateLanes === getUpdateLanes() &&
+    // A render saved while mounting has nothing committed to compare with.
+    (saved.committedProps !== null &&
+      saved.updateLanes === getUpdateLanes() &&
       !hasPropGoneBack(saved.pendingProps, props, saved.committedProps) &&
       hasSameState(saved.memoizedState, current.memoizedState));
   const memoCache: ?MemoCache =
@@ -1284,6 +1281,7 @@ function updateWorkInProgressHook(): Hook {
     currentHook = nextCurrentHook;
     if (
       enableSuspendedMemoReuse &&
+      isReplayingSuspendedMount &&
       nextWorkInProgressHook === null &&
       currentlyRenderingFiber.alternate === null
     ) {
@@ -3312,7 +3310,8 @@ function findOtherMemo(
   prevState: any,
   nextDeps: Array<mixed>,
 ): any {
-  const committed: any = currentHook !== null ? currentHook.memoizedState : null;
+  const committed: any =
+    currentHook !== null ? currentHook.memoizedState : null;
   const state = [prevState[2], committed].find(
     s => s != null && s !== prevState && areHookInputsEqual(nextDeps, s[1]),
   );
