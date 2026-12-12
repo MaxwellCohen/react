@@ -134,6 +134,7 @@ import {
   currentResumableState,
   setCurrentResumableState,
   getThenableStateAfterSuspending,
+  getThenableStateAfterThrowing,
   unwrapThenable,
   readPreviousThenableFromState,
   getActionStateCount,
@@ -4564,7 +4565,7 @@ function renderNode(
           const thenableState =
             thrownValue === SuspenseException
               ? getThenableStateAfterSuspending()
-              : null;
+              : getThenableStateAfterThrowing();
           const newTask = spawnNewSuspendedReplayTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -4600,7 +4601,7 @@ function renderNode(
           const thenableState =
             thrownValue === SuspenseException
               ? getThenableStateAfterSuspending()
-              : null;
+              : getThenableStateAfterThrowing();
           const newTask = spawnNewSuspendedReplayTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -4666,7 +4667,7 @@ function renderNode(
           const thenableState =
             thrownValue === SuspenseException
               ? getThenableStateAfterSuspending()
-              : null;
+              : getThenableStateAfterThrowing();
           postponeNewSuspendedRenderTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -4702,7 +4703,7 @@ function renderNode(
           const thenableState =
             thrownValue === SuspenseException
               ? getThenableStateAfterSuspending()
-              : null;
+              : getThenableStateAfterThrowing();
           const newTask = spawnNewSuspendedRenderTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -4737,7 +4738,7 @@ function renderNode(
           const thenableState =
             thrownValue === SuspenseException
               ? getThenableStateAfterSuspending()
-              : null;
+              : getThenableStateAfterThrowing();
           const newTask = spawnNewSuspendedRenderTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -5067,7 +5068,10 @@ function abortTask(task: Task, request: Request): void {
         debugInfo = node._debugInfo;
       }
       pushHaltedAwaitOnComponentStack(task, debugInfo);
-      if (task.thenableState !== null) {
+      // A component that threw a thenable directly has an empty state.
+      // TODO: Remove the length check when throwing a promise to suspend is no
+      // longer supported.
+      if (task.thenableState !== null && task.thenableState.length > 0) {
         pushSuspendedCallSiteOnComponentStack(request, task);
       }
     }
@@ -5673,7 +5677,7 @@ function retryRenderTask(
         task.thenableState =
           thrownValue === SuspenseException
             ? getThenableStateAfterSuspending()
-            : null;
+            : getThenableStateAfterThrowing();
         const ping = task.ping;
         // We've asserted that x is a thenable above
         (x as any).then(ping.resolve, ping.reject);
@@ -5793,7 +5797,7 @@ function retryReplayTask(request: Request, task: ReplayTask): void {
         task.thenableState =
           thrownValue === SuspenseException
             ? getThenableStateAfterSuspending()
-            : null;
+            : getThenableStateAfterThrowing();
         return;
       }
       if (
