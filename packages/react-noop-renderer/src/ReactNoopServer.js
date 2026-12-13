@@ -303,6 +303,8 @@ const ReactNoopServer = ReactFizzServer({
     return true;
   },
 
+  writeSuspenseThrottleInstruction() {},
+
   writeCompletedBoundaryInstruction(
     destination: Destination,
     renderState: RenderState,
