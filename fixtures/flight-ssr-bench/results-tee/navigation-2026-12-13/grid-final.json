@@ -1,0 +1,254 @@
+[
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 0,
+    "ms": 194.09999990463257,
+    "cpu": 132.017
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 0,
+    "ms": 203.40000009536743,
+    "cpu": 143.14
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 0,
+    "ms": 152.80000019073486,
+    "cpu": 88.949
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 1,
+    "ms": 149.80000019073486,
+    "cpu": 89.397
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 1,
+    "ms": 212,
+    "cpu": 149.03
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 1,
+    "ms": 196.80000019073486,
+    "cpu": 133.156
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 2,
+    "ms": 196.09999990463257,
+    "cpu": 130.812
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 2,
+    "ms": 153.59999990463257,
+    "cpu": 91.253
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 2,
+    "ms": 205.5,
+    "cpu": 138.501
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 3,
+    "ms": 200.2999997138977,
+    "cpu": 133.52700000000002
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 3,
+    "ms": 151.40000009536743,
+    "cpu": 90.116
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 3,
+    "ms": 205.7999997138977,
+    "cpu": 143.654
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 4,
+    "ms": 149.69999980926514,
+    "cpu": 88.44
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 4,
+    "ms": 196.40000009536743,
+    "cpu": 132.34099999999998
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 4,
+    "ms": 206,
+    "cpu": 142.467
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 5,
+    "ms": 205.69999980926514,
+    "cpu": 142.527
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 5,
+    "ms": 194.90000009536743,
+    "cpu": 131.199
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 5,
+    "ms": 150.59999990463257,
+    "cpu": 88.911
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 6,
+    "ms": 200.69999980926514,
+    "cpu": 132.745
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 6,
+    "ms": 212.5,
+    "cpu": 147.927
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 6,
+    "ms": 157.09999990463257,
+    "cpu": 89.887
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 7,
+    "ms": 153.69999980926514,
+    "cpu": 91.376
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 7,
+    "ms": 209.69999980926514,
+    "cpu": 143.484
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 7,
+    "ms": 209.09999990463257,
+    "cpu": 136.31799999999998
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 8,
+    "ms": 202,
+    "cpu": 143.713
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 8,
+    "ms": 151.90000009536743,
+    "cpu": 88.301
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 8,
+    "ms": 191.40000009536743,
+    "cpu": 131.757
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 9,
+    "ms": 198.59999990463257,
+    "cpu": 130.429
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 9,
+    "ms": 155.60000038146973,
+    "cpu": 90.557
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 9,
+    "ms": 203.59999990463257,
+    "cpu": 141.572
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 10,
+    "ms": 148,
+    "cpu": 88.575
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 10,
+    "ms": 191.09999990463257,
+    "cpu": 129.56799999999998
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 10,
+    "ms": 204,
+    "cpu": 142.843
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "merged",
+    "k": 11,
+    "ms": 206.7999997138977,
+    "cpu": 142.30499999999998
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "before",
+    "k": 11,
+    "ms": 191.10000038146973,
+    "cpu": 129.249
+  },
+  {
+    "id": "data-grid-server-cells",
+    "variant": "fixed",
+    "k": 11,
+    "ms": 153.2999997138977,
+    "cpu": 90.046
+  }
+]

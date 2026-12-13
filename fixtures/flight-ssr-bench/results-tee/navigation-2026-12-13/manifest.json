@@ -1,0 +1,19 @@
+{
+  "browser": "Chromium 139.0.7258.5 headless shell",
+  "cpuThrottle": 4,
+  "build": "experimental production, HTML-first enabled for all variants",
+  "variants": {
+    "before": "af7e6d59c4 original POC",
+    "merged": "808102380b and review fixes, before optimization",
+    "fixed": "same as merged with direct text and class comparison"
+  },
+  "metrics": {
+    "ms": "Navigation start through first React effect after commit",
+    "cpu": "CDP script duration during navigation (ms)",
+    "k": "Round index, all six orderings used equally"
+  },
+  "cases": {
+    "grid-final.json": "One cell changed in a 1000-by-20 server grid. First row and table identity and content verified.",
+    "table-final.json": "Class of all 1000 rows changed. Table identity and row classes verified."
+  }
+}
