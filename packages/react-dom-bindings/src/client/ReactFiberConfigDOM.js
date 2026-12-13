@@ -4933,11 +4933,18 @@ function matchStaticElement(
   twinDocument: Document,
 ): boolean {
   let hasInnerHTML = false;
+  let needsTwin = false;
+  let className = null;
   for (const propKey in props) {
     const value = (props as any)[propKey];
     if (propKey === 'children' || value == null) {
       continue;
     }
+    if (propKey === 'className' && typeof value === 'string') {
+      className = value;
+      continue;
+    }
+    needsTwin = true;
     switch (typeof value) {
       case 'string':
       case 'number':
@@ -4954,6 +4961,27 @@ function matchStaticElement(
     }
     // Event handlers, refs and anything else the DOM can't be compared to.
     return false;
+  }
+  if (
+    !needsTwin &&
+    typeof props.children === 'string' &&
+    type.indexOf('-') === -1 &&
+    !nonStubbableTags.has(type)
+  ) {
+    const child = instance.firstChild;
+    if (
+      child != null &&
+      child.nodeType === TEXT_NODE &&
+      child.nextSibling == null
+    ) {
+      return (
+        child.nodeValue === props.children &&
+        (className === null
+          ? !instance.hasAttributes()
+          : instance.attributes.length === 1 &&
+            instance.getAttribute('class') === className)
+      );
+    }
   }
   const twin: any = twinDocument.createElementNS(
     instance.namespaceURI as any,
