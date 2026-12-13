@@ -18,7 +18,7 @@ Static host output in host position:
 
 A region is stubbed only if everything in it is static: primitive props, no `ref`, no client references, no Suspense and no pending promises. Tags that need client identity (`form`, `input`, `img`, `svg`, `title`, `link`, `meta`, and similar) are never stubbed. A `<style>` without `precedence` and `href`, and JSON or `application/ld+json` `<script>` blocks, can be. Large strings inside a stubbed region stay in that region and never reach the main stream.
 
-Children of `<template>` are never stubbed. An element under about 48 bytes stays in the payload, set by the constant `MIN_STUB_WEIGHT`. A stub for `<span>label</span>` saves about 25 bytes and costs the browser a component. The constant estimates payload bytes, not hydration cost (see [Hydration time](#hydration-time)).
+Children of `<template>` are never stubbed. A stub can cover up to 256 levels of elements. Flight estimates the payload size and stubs a region if it reaches 512 bytes, reaches 48 bytes with at least eight host nodes, or reaches 80 bytes when each text string contributes at most eight bytes. This keeps tiny labels in the payload while still stubbing elements with many attributes. See [Hydration time](#hydration-time).
 
 Client Components are never stubbed and keep all their props. Props other than `children` (`panels`, `fallback`) stay in the payload, because the client may render them later without any server DOM behind them. An element that a Client Component receives in `children` is never a stub, so `Children.only`, `cloneElement` and a check on `child.type` see what they see with the option off. What is inside that element can still be a stub.
 
@@ -50,9 +50,9 @@ Without the option nothing is stubbed. Navigation, refetch and action responses 
 
 For a consumer with no reader, pass `htmlFirst: {onValue(id, element)}`, which receives the live element of each stub. Next.js uses it to re-encode a stored payload for a prerendered page. The JSON side channel (`onRow` on the server, `htmlFirstRows` on the client) is gone. The same taint checks apply as on the normal path.
 
-If a stub has neither server DOM nor a late row, React cannot recreate the content. That happens when React client-renders a boundary for a reason the server never saw (see [Limits](#limits)). Pass `onMissingHTML` to `createFromReadableStream` or `createFromFetch` and refetch a full payload there. Without it the stub suspends and reports an uncaught error that names the element.
+Fizz marks stubbed nodes inside Suspense and Activity with `<!--J<payloadId>:<rowId>-->` comments. Keep these comments when minifying HTML. They let React find the original DOM if a boundary switches to client rendering before hydration. If neither the DOM nor a late row is available, React calls `onMissingHTML`. Pass this callback to `createFromReadableStream` or `createFromFetch` and refetch a full payload there. Without it the stub suspends and reports an uncaught error that names the element.
 
-On a client navigation the response is an ordinary full payload with real elements where the stubs were. If a stub's DOM already renders the new element, React keeps the stub and its DOM. If the content changed, React replaces the DOM. Patching it in place is in a follow-up ([MaxwellCohen/react#31](https://github.com/MaxwellCohen/react/pull/31)), because that update happens outside the reconciler. See [Keeping stubs on later full payloads](#keeping-stubs-on-later-full-payloads). Client Components keep their state.
+On a client navigation the response is an ordinary full payload with real elements where the stubs were. React can keep the adopted DOM and patch static changes during commit. See [Keeping stubs on later full payloads](#keeping-stubs-on-later-full-payloads).
 
 ## Compared with the registry version
 
@@ -62,13 +62,30 @@ On a client navigation the response is an ordinary full payload with real elemen
 | How SSR reads the rest of the payload | parses the bytes | gets values from the tee, no parse, as copies of the stubbed elements |
 | When late rows start | a `:q` row plus timers that guess when SSR is done | when the `htmlFirst` thenable fulfils (no timers) |
 | Lifetime of unclaimed rows | FinalizationRegistry, or a fallback release | none: nothing global holds them |
-| Fizz changes | `currentRequest` kept pinned so late hints reach Fizz | none; the tee runs hints in the reader's context |
+| Fizz changes | `currentRequest` kept pinned so late hints reach Fizz | The tee runs hints in the reader's context. Fizz marks stubs inside boundaries and accounts for stubs in the prerendered HTML during resume. |
 | Framework change | pass `htmlFirst: true` | create a tee, pass `{htmlFirst: <thenable>, tee}`, settle it when Fizz is done, read with `createFromTee` |
 | Channels | the flag alone | the flag; this branch does not change `enableFlightTee`, and builds that try it on canary force both flags |
 
 The tee also needed one scheduling change: a pass runs the tasks it pinged before it yields, so the reader doesn't render up to a row that was split for size and suspend on each piece.
 
 ## Results
+
+### Navigation after hydration, December 13, 2026
+
+A full Flight payload can update a page that initially hydrated from stubs. The first fix moved DOM writes to commit and preserved the original markup for Back navigation. It also slowed large updates. Comparing a single text node and its optional string `className` directly avoids building a detached DOM element for each unchanged cell.
+
+| Full payload update | Original POC | Commit-phase updates | With direct comparison |
+| --- | ---: | ---: | ---: |
+| Change the class on all 1,000 table rows | 70.0 ms | 85.1 ms | 69.8 ms |
+| Change one cell in a 1,000 × 20 grid | 196.6 ms | 205.7 ms | 152.4 ms |
+
+Each value is the median from navigation start to the first React effect after commit in Chromium 139 with 4× CPU throttling. All three production builds used HTML-first. The table ran for 18 rounds and the grid for 12, rotating through all six build orders. The optimized build added 172 gzip bytes to the React DOM client compared with the commit-phase fix alone. See the [builds, method and raw samples](https://github.com/MaxwellCohen/react/tree/rsc/html-first-results/fixtures/flight-ssr-bench/results-tee/navigation-2026-12-13).
+
+These measurements cover navigation. The full hydration corpus was last run before the direct comparison optimization.
+
+### Earlier measurements
+
+The [December 3 validation of `af7e6d59c4`](https://github.com/MaxwellCohen/react/tree/4e54503d006a4334ec58f9782e4440a86ad5825f/fixtures/flight-ssr-bench/results-tee/final-2026-12-03c/) predates the change to patch during commit. Chromium and Firefox each passed 45 of 45 smoke scenarios and 44 of 45 full scenarios. The same full scenario, `client-children-inspect`, failed with the option on and off. The [byte totals](https://github.com/MaxwellCohen/react/blob/4e54503d006a4334ec58f9782e4440a86ad5825f/fixtures/flight-ssr-bench/results-tee/final-2026-12-03c/totals.md) cover both the original and expanded corpus.
 
 These are for the build of November 23, 2026. The framework runs used the files in release [`html-first-flight-tee-d5dd0f5`](https://github.com/MaxwellCohen/react-eco-ci/releases/tag/html-first-flight-tee-d5dd0f5), which has React at `d5dd0f511d` on the canary channel with both flags forced on. "Previous" is the build of November 19, 2026 (React `189973d24a` for the frameworks). Numbers from the registry version are dated November 19, 2026 and are in [results-tee/README.md](https://github.com/MaxwellCohen/react/tree/rsc/html-first-results/fixtures/flight-ssr-bench/results-tee/). The corpus commands and tables for this build are in [results-tee/final-2026-11-23/README.md](https://github.com/MaxwellCohen/react/tree/rsc/html-first-results/fixtures/flight-ssr-bench/results-tee/final-2026-11-23/).
 
@@ -152,9 +169,15 @@ Median milliseconds per render over 60 interleaved runs of `bench-tee.js`, with 
 
 The copies SSR receives cost little. A build that hands SSR the server's own elements runs server rows at 0.978× the time. Build-to-build noise in the same run is 2.6%, so the difference is within noise. I did not measure the copies on pages other than these two.
 
-### Keeping stubs on later full payloads
+## Keeping stubs on later full payloads
 
-A refresh, a server action that revalidates, or returning to a PPR page brings real elements where the stubs are. React sees a type change (the stub is a function component) and rebuilds that DOM. `ReactChildFiber` now asks the host config, at the two places a type mismatch replaces a child, whether the stub's DOM already renders the new element (`instanceMatchesStaticElement`). If so the stub fiber is reused. If the content differs, React replaces the DOM, and patching it in place is in [MaxwellCohen/react#31](https://github.com/MaxwellCohen/react/pull/31). The check is behind `enableFlightHTMLFirst && supportsHydration`, only runs on fibers whose type carries `REACT_STATIC_STUB_TYPE`, and suspends on lazy content that hasn't loaded, like rendering the element would. Alternatives that were tested and rejected:
+A refresh, server action or navigation can bring a real element where a stub was. For a matching host tag, `ReactChildFiber` asks the DOM renderer whether it can reuse the stub. Identical content keeps the existing DOM. For changed static HTML, React records the new props during render and applies them in `commitUpdate`. A suspended or abandoned render leaves the visible page alone. Before the first patch, detaching the stub's ref saves the original attributes and HTML so Back can restore the cached page.
+
+If a change introduces a form control, a custom element, a namespace change or a component, React reconciles the replacement normally. This keeps controlled values and event handlers under React's control. The check requires `enableFlightHTMLFirst && supportsHydration` and a fiber branded with `REACT_STATIC_STUB_TYPE`.
+
+For a single text node with no attributes or only a string `className`, React checks the text and exact attributes directly. Extra attributes, different text or an unexpected child prevent a false match. Styles, other props and mixed children use the general DOM comparison.
+
+Earlier approaches that were tested and rejected include the following.
 
 - No reconciler involvement: the rebuild above.
 - The stub as a host element of the same tag, so the real element is an ordinary update: React replaces the server's children on that update.
@@ -168,19 +191,21 @@ A modal whose static children mount only after a click gets them as late rows an
 
 The corpus (`SCENARIO_BUILDS=$B yarn scenarios:check --size smoke`, then again with `--browser firefox`) loads each page with and without the flag and compares the hydrated DOM, the DOM after interaction and the DOM after a client navigation to a full payload. All 45 pages pass in Chromium 139 and Firefox 159. WebKit was not run, because the cached WebKit does not work with this Playwright. The comparison normalizes style spacing, zero-length CSS units (`0px` against `0`) and attribute order. The `head-hoistables` page is compared against a tee without stubs, because a tee always delivers preload hints to Fizz and reading bytes drops them on a small page.
 
-Other checks:
+On December 13, 2026, 308 tests in 12 suites (the HTML-first, tee and Ledgers suites, with the Ledgers HTML-first suite from [#30](https://github.com/MaxwellCohen/react/pull/30)) passed on experimental, stable and experimental production builds. Flow passed on the DOM renderer.
+
+Other checks from the November 23 build:
 
 - `yarn e2e`: hydration adopts the same DOM nodes (1000 of 1000 rows, `<style>`, JSON-LD) with no warnings, and the counters work. I did not rerun it for the build of November 23, 2026.
-- React tests: 136 tests in 6 suites (the HTML-first, tee and Ledgers suites) pass on experimental, stable and experimental production builds. 85 of them are in the four HTML-first suites.
-- Adversarial tests: [`rsc/html-first-adversarial-tests`](https://github.com/MaxwellCohen/react/compare/rsc/html-first-on-tee...rsc/html-first-adversarial-tests) adds 23 tests that each assert the page behaves as it does with the option off. 19 pass, and the 4 that fail are the first and third gaps under Limits.
+- React tests at the time: 136 tests in 6 suites passed on experimental, stable and experimental production builds.
+- The [adversarial tests](https://github.com/MaxwellCohen/react/compare/rsc/html-first-on-tee...rsc/html-first-adversarial-tests) compared each page with the option off. At the time, 19 of 23 passed.
 - `node e2e/bindings-smoke.js` runs every bundler binding (webpack, turbopack, parcel, unbundled, esm). I did not rerun it for this build.
 - ESLint and Prettier pass on every changed file.
 
 ## Limits
 
 - A rejection is all or nothing. One Fizz error makes React write every stubbed row of the page, so the page is about as large as with the option off but needs no second request. A framework can fulfil instead and let the affected stubs refetch.
-- A boundary that React client-renders for a reason the server never saw still refetches through `onMissingHTML`. Examples are an update that reaches a boundary before it hydrates, and children removed before their boundary hydrates. With the option off these render from the payload.
-- Invalid nesting is adopted as the browser parsed it. `<p><div>` or a `<table>` without `<tbody>` hydrates with no error. With the option off React reports a hydration error and rebuilds the DOM.
+- A boundary that loses its DOM before hydration may still need `onMissingHTML` if the marker is missing and no late row arrived.
+- Flight excludes common nesting errors the browser rewrites, including a `<div>` inside a `<p>` and a `<tr>` directly inside a `<table>`. The check covers the static subtree and cannot see every surrounding ancestor.
 - `MIN_STUB_WEIGHT` estimates payload bytes, not hydration cost.
 - The hoisted `<head>` content of a page can differ from stock in which preload links appear. Resources that matter are the same.
 - Four Flight tests fail on experimental builds, and the same four fail on upstream alone. Three are Node Buffer pool tests, and the fourth is `ReactFlightAsyncDebugInfo` "can track async file reads".

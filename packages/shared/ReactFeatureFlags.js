@@ -104,8 +104,6 @@ export const enableViewTransition: boolean = true;
 
 export const enableViewTransitionParentEnterExit = __EXPERIMENTAL__;
 
-export const enableViewTransitionForPersistenceMode: boolean = false;
-
 export const enableGestureTransition = __EXPERIMENTAL__;
 
 export const enableScrollEndPolyfill = __EXPERIMENTAL__;
@@ -119,6 +117,10 @@ export const enableSrcObject = __EXPERIMENTAL__;
 export const enableHydrationChangeEvent = __EXPERIMENTAL__;
 
 export const enableDefaultTransitionIndicator = __EXPERIMENTAL__;
+
+// Allows configuring the Suspense fallback throttle with the
+// `unstable_suspenseThrottle` root and server rendering option.
+export const enableSuspenseThrottleConfig = __EXPERIMENTAL__;
 
 export const enableOptimisticKey = __EXPERIMENTAL__;
 
