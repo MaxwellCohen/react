@@ -90,6 +90,8 @@ export const writeCompletedSegmentInstruction =
   $$$config.writeCompletedSegmentInstruction;
 export const writeCompletedBoundaryInstruction =
   $$$config.writeCompletedBoundaryInstruction;
+export const writeSuspenseThrottleInstruction =
+  $$$config.writeSuspenseThrottleInstruction;
 export const writeClientRenderBoundaryInstruction =
   $$$config.writeClientRenderBoundaryInstruction;
 export const NotPendingTransition = $$$config.NotPendingTransition;

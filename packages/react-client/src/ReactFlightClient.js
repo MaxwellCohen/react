@@ -3097,9 +3097,8 @@ export function decodeModelString(
  *
  * Why a wrapper component type rather than a bare host element: on navigation
  * the full payload has a real <tag> at this position. Because the component
- * type differs React unmounts the stub and mounts fresh DOM, unless that DOM
- * would be the same as what the stub adopted: then the renderer keeps the stub
- * (it knows the type by its $$typeof, see canKeepStaticStub). A same-type host
+ * type differs React unmounts the stub and mounts fresh DOM, unless the host
+ * can keep or patch the adopted DOM (see getStaticStubProps). A same-type host
  * element would instead diff against {dangerouslySetInnerHTML: {__html: ''}}
  * and append the new children after the stale server HTML.
  *
@@ -3118,6 +3117,7 @@ function StaticStub(
     response: Response,
     id: number,
     saved: StubbedNodeHolder,
+    patch?: Object,
   },
   // The renderer that mounts a stub passes whether it is hydrating it (it
   // knows the type by its $$typeof), so that the stub needs no hook, effect or
@@ -3130,7 +3130,7 @@ function StaticStub(
   // navigation), it takes the content from that node instead of asking for
   // the full payload. Only a stub that never had DOM has to recover.
   const [slot, setSlot] = React.useState(() => ({
-    saved: props.saved,
+    saved: props.saved as null | StubbedNodeHolder,
     mode: hydrating !== false ? ADOPT : modeWithoutHTML(props.saved),
     generation: 0,
   }));
@@ -3138,6 +3138,19 @@ function StaticStub(
   // places (tabs that render one of their children). Start over for that
   // stub, on a new node (the key), so the old node keeps its own content.
   let current = slot;
+  const patch = props.patch;
+  if (patch !== undefined) {
+    // Detaching the ref snapshots the original payload before the host patches
+    // this node. Returning to that payload must restore it on a fresh node.
+    if (current.saved !== null) {
+      setSlot({...current, saved: null});
+    }
+    return React.createElement(props.tag, {
+      key: current.generation,
+      dangerouslySetInnerHTML: EMPTY_HTML,
+      style: patch.style,
+    });
+  }
   if (current.saved !== props.saved) {
     current = {
       saved: props.saved,
@@ -4892,33 +4905,9 @@ function resolveErrorDev(
   }
 
   let error;
-  const errorOptions =
-    // We don't serialize Error.cause in prod so we never need to deserialize
-    // $FlowFixMe[constant-condition]
-    __DEV__ && 'cause' in errorInfo
-      ? {
-          cause: reviveModel(
-            response,
-            // $FlowFixMe[incompatible-type] -- Flow thinks `cause` in `cause?: JSONValue` can be undefined after `in` check.
-            errorInfo.cause as JSONValue,
-            errorInfo,
-            'cause',
-          ),
-        }
-      : undefined;
   const isAggregateError =
     typeof AggregateError !== 'undefined' && 'errors' in errorInfo;
-  const revivedErrors =
-    // We don't serialize AggregateError.errors in prod so we never need to deserialize
-    __DEV__ && isAggregateError
-      ? reviveModel(
-          response,
-          // $FlowFixMe[incompatible-type]
-          errorInfo.errors as JSONValue,
-          errorInfo,
-          'errors',
-        )
-      : null;
+  // The cause and the errors are parsed into the Error below, once it exists.
   const callStack = buildFakeCallStack(
     response,
     stack,
@@ -4928,17 +4917,15 @@ function resolveErrorDev(
       ? // $FlowFixMe[incompatible-use]
         AggregateError.bind(
           null,
-          revivedErrors,
+          [],
           message ||
             'An error occurred in the Server Components render but no message was provided',
-          errorOptions,
         )
       : // $FlowFixMe[incompatible-use]
         Error.bind(
           null,
           message ||
             'An error occurred in the Server Components render but no message was provided',
-          errorOptions,
         ),
   );
 
@@ -4966,6 +4953,33 @@ function resolveErrorDev(
 
   (error as any).name = name;
   (error as any).environmentName = env;
+  // We don't serialize Error.cause or AggregateError.errors in prod so we
+  // never need to deserialize them there.
+  // $FlowFixMe[constant-condition]
+  if (__DEV__ && 'cause' in errorInfo) {
+    // Not enumerable, like the `cause` that the Error constructor sets.
+    Object.defineProperty(error, 'cause', {
+      configurable: true,
+      enumerable: false,
+      writable: true,
+      value: reviveModel(
+        response,
+        // $FlowFixMe[incompatible-type] -- Flow thinks `cause` in `cause?: JSONValue` can be undefined after `in` check.
+        errorInfo.cause as JSONValue,
+        error,
+        'cause',
+      ),
+    });
+  }
+  if (__DEV__ && isAggregateError) {
+    (error as any).errors = reviveModel(
+      response,
+      // $FlowFixMe[incompatible-type]
+      errorInfo.errors as JSONValue,
+      error,
+      'errors',
+    );
+  }
   return error;
 }
 
