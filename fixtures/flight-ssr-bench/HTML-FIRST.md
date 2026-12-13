@@ -104,6 +104,7 @@ All 41 pass in Chromium at `31b26561f1`. The DOM comparison normalizes style spa
 Other checks:
 
 - `yarn e2e`: hydration adopts the same DOM nodes (1000 of 1000 rows, `<style>`, JSON-LD) with no warnings, and the counters work.
+- Jest, December 13, 2026, after merging `main` at `bd1b10d824`: the four HTML-first suites, 99 tests, pass on experimental, experimental production and stable. The browser corpus and benchmarks were not rerun after this merge.
 - Jest: `ReactFlightDOMBrowserHTMLFirstStatic-test` and `ReactFlightDOMBrowserHTMLFirst-test` cover leakage, hydration inside Suspense, keyed children, taint on live rows, navigation to different content, root element maps, and the flag with no option leaving the stream alone.
 - `node e2e/bindings-smoke.js` runs every bundler binding (webpack, turbopack, parcel, unbundled, esm).
 
