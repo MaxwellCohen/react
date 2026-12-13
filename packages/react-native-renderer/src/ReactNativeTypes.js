@@ -102,19 +102,18 @@ export type InspectorData = Readonly<{
   componentStack: string,
 }>;
 
-export type TouchedViewDataAtPoint = Readonly<
-  {
-    pointerY: number,
-    touchedViewTag?: number,
-    frame: Readonly<{
-      top: number,
-      left: number,
-      width: number,
-      height: number,
-    }>,
-    closestPublicInstance?: PublicInstance,
-  } & InspectorData,
->;
+export type TouchedViewDataAtPoint = Readonly<{
+  ...InspectorData,
+  pointerY: number,
+  touchedViewTag?: number,
+  frame: Readonly<{
+    top: number,
+    left: number,
+    width: number,
+    height: number,
+  }>,
+  closestPublicInstance?: PublicInstance,
+}>;
 
 export type RenderRootOptions = {
   onUncaughtError?: (
@@ -135,6 +134,7 @@ export type RenderRootOptions = {
     errorInfo: {readonly componentStack?: ?string},
   ) => void,
   onDefaultTransitionIndicator?: () => void | (() => void),
+  unstable_suspenseThrottle?: number,
 };
 
 export opaque type Node = unknown;
