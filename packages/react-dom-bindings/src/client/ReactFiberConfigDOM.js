@@ -37,10 +37,12 @@ import {runWithFiberInDEV} from 'react-reconciler/src/ReactCurrentFiber';
 import hasOwnProperty from 'shared/hasOwnProperty';
 import {checkAttributeStringCoercion} from 'shared/CheckStringCoercion';
 import isArray from 'shared/isArray';
+import {nonStubbableTags} from 'shared/ReactFlightStaticTags';
 import {
   REACT_CONTEXT_TYPE,
   REACT_ELEMENT_TYPE,
   REACT_LAZY_TYPE,
+  REACT_STATIC_STUB_TYPE,
 } from 'shared/ReactSymbols';
 
 export {
@@ -1004,6 +1006,26 @@ export function commitUpdate(
   newProps: Props,
   internalInstanceHandle: Object,
 ): void {
+  if (enableFlightHTMLFirst && newProps.dangerouslySetInnerHTML != null) {
+    const parent = (internalInstanceHandle as Fiber).return;
+    if (
+      parent !== null &&
+      typeof parent.type === 'function' &&
+      parent.type.$$typeof === REACT_STATIC_STUB_TYPE &&
+      parent.memoizedProps.patch !== undefined
+    ) {
+      const patch = parent.memoizedProps.patch;
+      patchCheckedStaticElement(
+        domElement,
+        type,
+        patch,
+        getStaticTwinDocument(domElement),
+      );
+      matchedStaticProps.set(domElement, patch);
+      updateFiberProps(domElement, newProps);
+      return;
+    }
+  }
   // Diff and update the properties.
   updateProperties(domElement, type, oldProps, newProps);
 
@@ -4571,13 +4593,21 @@ export function describeHydratableInstanceForDevWarnings(
 // inert document.
 let staticTwinDocument: null | Document = null;
 
+function getStaticTwinDocument(instance: Instance): Document {
+  if (staticTwinDocument === null) {
+    staticTwinDocument =
+      instance.ownerDocument.implementation.createHTMLDocument('');
+  }
+  return staticTwinDocument;
+}
+
 type StaticChildCursor = {node: ?Node, text: string};
 
 export function instanceMatchesStaticElement(
   instance: Instance,
   type: string,
   props: Props,
-): boolean {
+): boolean | 'patch' {
   if (!enableFlightHTMLFirst) {
     return false;
   }
@@ -4588,20 +4618,18 @@ export function instanceMatchesStaticElement(
   if (matched !== undefined && staticValuesEqual(matched, props)) {
     return true;
   }
-  let twinDocument = staticTwinDocument;
-  if (twinDocument === null) {
-    twinDocument = staticTwinDocument =
-      instance.ownerDocument.implementation.createHTMLDocument('');
-  }
-  // Static content the server changed is patched in place, like a normal
-  // update would, so the nodes that didn't change are kept.
-  const matches =
-    matchStaticElement(instance, type, props, twinDocument) ||
-    patchStaticElement(instance, type, props, twinDocument);
-  if (matches) {
+  const twinDocument = getStaticTwinDocument(instance);
+  if (matchStaticElement(instance, type, props, twinDocument)) {
     matchedStaticProps.set(instance, props);
+    return true;
   }
-  return matches;
+  // A sibling can still suspend or abandon this render. Only commitUpdate
+  // can change the live DOM and record the props it now represents.
+  return instance.namespaceURI !== SVG_NAMESPACE &&
+    instance.namespaceURI !== MATH_NAMESPACE &&
+    canPatchStatic(type, props)
+    ? 'patch'
+    : false;
 }
 
 function hasOnlyStaticProps(props: Props): boolean {
@@ -4705,10 +4733,13 @@ function createStaticNode(
   return node;
 }
 
-// Makes `instance` render `props`, keeping the nodes that already match.
-// Returns false (and leaves the rest to a client render) if it can't.
-function canPatchStatic(props: Props): boolean {
-  if (!hasOnlyStaticProps(props)) {
+function canPatchStatic(type: string, props: Props): boolean {
+  if (
+    nonStubbableTags.has(type) ||
+    type.indexOf('-') !== -1 ||
+    (props as any).is != null ||
+    !hasOnlyStaticProps(props)
+  ) {
     return false;
   }
   if (props.dangerouslySetInnerHTML != null) {
@@ -4720,25 +4751,11 @@ function canPatchStatic(props: Props): boolean {
   }
   for (let i = 0; i < children.length; i++) {
     const child: any = children[i];
-    if (typeof child !== 'string' && !canPatchStatic(child.props)) {
+    if (typeof child !== 'string' && !canPatchStatic(child.type, child.props)) {
       return false;
     }
   }
   return true;
-}
-
-// Checks the whole subtree first, so the DOM is either fully patched or left
-// alone.
-function patchStaticElement(
-  instance: Element,
-  type: string,
-  props: Props,
-  twinDocument: Document,
-): boolean {
-  if (!canPatchStatic(props)) {
-    return false;
-  }
-  return patchCheckedStaticElement(instance, type, props, twinDocument);
 }
 
 function patchCheckedStaticElement(
@@ -4746,16 +4763,12 @@ function patchCheckedStaticElement(
   type: string,
   props: Props,
   twinDocument: Document,
-): boolean {
+): void {
   const twin: any = twinDocument.createElementNS(
     instance.namespaceURI as any,
     type,
   );
-  try {
-    setInitialProperties(twin, type, props);
-  } catch (x) {
-    return false;
-  }
+  setInitialProperties(twin, type, props);
   // Attributes.
   const current = instance.attributes;
   for (let i = current.length - 1; i >= 0; i--) {
@@ -4779,11 +4792,11 @@ function patchCheckedStaticElement(
     if (instance.innerHTML !== twin.innerHTML) {
       instance.innerHTML = twin.innerHTML;
     }
-    return true;
+    return;
   }
   const children = flattenStaticChildren(props.children, []);
   if (children === null) {
-    return false;
+    return;
   }
   const ownerDocument = instance.ownerDocument;
   let node = instance.firstChild;
@@ -4819,20 +4832,23 @@ function patchCheckedStaticElement(
     if (
       node != null &&
       node.nodeType === ELEMENT_NODE &&
-      node.nodeName.toLowerCase() === element.type.toLowerCase() &&
-      (matchStaticElement(
-        node as any,
-        element.type,
-        element.props,
-        twinDocument,
-      ) ||
+      node.nodeName.toLowerCase() === element.type.toLowerCase()
+    ) {
+      if (
+        !matchStaticElement(
+          node as any,
+          element.type,
+          element.props,
+          twinDocument,
+        )
+      ) {
         patchCheckedStaticElement(
           node as any,
           element.type,
           element.props,
           twinDocument,
-        ))
-    ) {
+        );
+      }
       node = node.nextSibling;
       continue;
     }
@@ -4850,7 +4866,6 @@ function patchCheckedStaticElement(
     instance.removeChild(node);
     node = next;
   }
-  return true;
 }
 
 const matchedStaticProps: WeakMap<Instance, Props> = new WeakMap();

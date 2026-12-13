@@ -186,6 +186,7 @@ import {
 
 import ReactSharedInternals from './ReactSharedInternalsServer';
 import isArray from 'shared/isArray';
+import {nonStubbableTags} from 'shared/ReactFlightStaticTags';
 import getPrototypeOf from 'shared/getPrototypeOf';
 import hasOwnProperty from 'shared/hasOwnProperty';
 import binaryToComparableString from 'shared/binaryToComparableString';
@@ -4864,39 +4865,6 @@ let modelRoot: null | ReactClientValue = false;
 // the main stream, which the framework can inline for the browser as is, does
 // not. A client without the element renders StaticStub and adopts the DOM (see
 // ReactFlightClient's "$J" handling).
-
-// Tags that are not rendered in place by Fizz (hoistables / document-level),
-// have special hydration or form handling, or switch the format context.
-const nonStubbableTags = new Set([
-  'html',
-  'head',
-  'body',
-  'title',
-  'meta',
-  'link',
-  'style',
-  'script',
-  'base',
-  'noscript',
-  'template',
-  'svg',
-  'math',
-  'input',
-  'textarea',
-  'select',
-  'option',
-  'form',
-  'button',
-  'iframe',
-  'object',
-  'img',
-  'video',
-  'audio',
-  'source',
-  'track',
-  'dialog',
-  'details',
-]);
 
 // Void elements can't take the stub's dangerouslySetInnerHTML, and a stub
 // would be no smaller than they are. They are still static inside a stubbed

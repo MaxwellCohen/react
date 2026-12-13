@@ -3097,9 +3097,8 @@ export function decodeModelString(
  *
  * Why a wrapper component type rather than a bare host element: on navigation
  * the full payload has a real <tag> at this position. Because the component
- * type differs React unmounts the stub and mounts fresh DOM, unless that DOM
- * would be the same as what the stub adopted: then the renderer keeps the stub
- * (it knows the type by its $$typeof, see canKeepStaticStub). A same-type host
+ * type differs React unmounts the stub and mounts fresh DOM, unless the host
+ * can keep or patch the adopted DOM (see getStaticStubProps). A same-type host
  * element would instead diff against {dangerouslySetInnerHTML: {__html: ''}}
  * and append the new children after the stale server HTML.
  *
@@ -3118,6 +3117,7 @@ function StaticStub(
     response: Response,
     id: number,
     saved: StubbedNodeHolder,
+    patch?: Object,
   },
   // The renderer that mounts a stub passes whether it is hydrating it (it
   // knows the type by its $$typeof), so that the stub needs no hook, effect or
@@ -3130,7 +3130,7 @@ function StaticStub(
   // navigation), it takes the content from that node instead of asking for
   // the full payload. Only a stub that never had DOM has to recover.
   const [slot, setSlot] = React.useState(() => ({
-    saved: props.saved,
+    saved: props.saved as null | StubbedNodeHolder,
     mode: hydrating !== false ? ADOPT : modeWithoutHTML(props.saved),
     generation: 0,
   }));
@@ -3138,6 +3138,19 @@ function StaticStub(
   // places (tabs that render one of their children). Start over for that
   // stub, on a new node (the key), so the old node keeps its own content.
   let current = slot;
+  const patch = props.patch;
+  if (patch !== undefined) {
+    // Detaching the ref snapshots the original payload before the host patches
+    // this node. Returning to that payload must restore it on a fresh node.
+    if (current.saved !== null) {
+      setSlot({...current, saved: null});
+    }
+    return React.createElement(props.tag, {
+      key: current.generation,
+      dangerouslySetInnerHTML: EMPTY_HTML,
+      style: patch.style,
+    });
+  }
   if (current.saved !== props.saved) {
     current = {
       saved: props.saved,

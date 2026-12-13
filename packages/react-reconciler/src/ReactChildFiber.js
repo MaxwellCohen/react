@@ -273,9 +273,12 @@ function validateFragmentProps(
 
 // enableFlightHTMLFirst: `current` is a stub that a Flight client
 // rendered for a static host element the server left out of the payload. It
-// adopted the server rendered DOM. When the real element shows up in its place
-// and would render that same DOM, keep the stub rather than replace the DOM.
-function canKeepStaticStub(current: Fiber, element: ReactElement): boolean {
+// adopted the server rendered DOM. A full payload can keep that DOM unchanged
+// or supply new static props for the host to apply during commit.
+function getStaticStubProps(
+  current: Fiber,
+  element: ReactElement,
+): null | Object {
   if (enableFlightHTMLFirst && supportsHydration) {
     const type = element.type;
     if (
@@ -284,16 +287,28 @@ function canKeepStaticStub(current: Fiber, element: ReactElement): boolean {
       current.type.$$typeof === REACT_STATIC_STUB_TYPE
     ) {
       const child = current.child;
-      return (
+      if (
         child !== null &&
         child.sibling === null &&
         child.tag === HostComponent &&
         child.type === type &&
-        instanceMatchesStaticElement(child.stateNode, type, element.props)
-      );
+        (child.ref !== null || current.memoizedProps.patch !== undefined)
+      ) {
+        const match = instanceMatchesStaticElement(
+          child.stateNode,
+          type,
+          element.props,
+        );
+        if (match === true) {
+          return current.memoizedProps;
+        }
+        if (match === 'patch') {
+          return {...current.memoizedProps, patch: element.props};
+        }
+      }
     }
   }
-  return false;
+  return null;
 }
 
 function unwrapThenable<T>(thenable: Thenable<T>): T {
@@ -639,8 +654,9 @@ function createChildReconciler(
         }
         return existing;
       }
-      if (canKeepStaticStub(current, element)) {
-        const existing = useFiber(current, current.pendingProps);
+      const stubProps = getStaticStubProps(current, element);
+      if (stubProps !== null) {
+        const existing = useFiber(current, stubProps);
         existing.return = returnFiber;
         return existing;
       }
@@ -1783,9 +1799,10 @@ function createChildReconciler(
             }
             return existing;
           }
-          if (canKeepStaticStub(child, element)) {
+          const stubProps = getStaticStubProps(child, element);
+          if (stubProps !== null) {
             deleteRemainingChildren(returnFiber, child.sibling);
-            const existing = useFiber(child, child.pendingProps);
+            const existing = useFiber(child, stubProps);
             existing.return = returnFiber;
             return existing;
           }
