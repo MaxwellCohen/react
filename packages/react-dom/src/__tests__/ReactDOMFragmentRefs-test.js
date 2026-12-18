@@ -119,7 +119,6 @@ describe('FragmentRefs', () => {
     await act(() => root.render(<Test />));
   });
 
-  // @gate enableFragmentRefsInstanceHandles
   it('attaches fragment handles to nodes', async () => {
     const fragmentParentRef = React.createRef();
     const fragmentRef = React.createRef();
@@ -1186,7 +1185,6 @@ describe('FragmentRefs', () => {
         expect(logs).toEqual(['registered']);
       });
 
-      // @gate enableFragmentRefsTextNodes
       it('adds an event listener to a newly added text child', async () => {
         const fragmentRef = React.createRef();
         const parentRef = React.createRef();
@@ -1229,7 +1227,6 @@ describe('FragmentRefs', () => {
         expect(logs).toEqual(['fragment']);
       });
 
-      // @gate enableFragmentRefsTextNodes
       it('removes event listeners from a deleted text child', async () => {
         const fragmentRef = React.createRef();
         const parentRef = React.createRef();
@@ -1672,7 +1669,6 @@ describe('FragmentRefs', () => {
           expect(logs).toEqual(['clicked 2', 'clicked 1']);
         });
 
-        // @gate enableFragmentRefsTextNodes
         it('does not dispatch fragment events from text children while hidden', async () => {
           const parentRef = React.createRef();
           const fragmentRef = React.createRef();
@@ -2140,7 +2136,6 @@ describe('FragmentRefs', () => {
       ]);
     });
 
-    // @gate enableFragmentRefsInstanceHandles
     it('attaches handles to observed elements to allow caching of observers', async () => {
       const targetToCallbackMap = new WeakMap();
       let cachedObserver = null;
@@ -2323,7 +2318,7 @@ describe('FragmentRefs', () => {
     // The desired behavior here is to return the topmost disconnected element when
     // fragment + parent are unmounted. Currently we have a pass during unmount that
     // recursively cleans up return pointers of the whole tree. We can change this
-    // with a future refactor. See: https://github.com/facebook/react/pull/32682#discussion_r2008313082
+    // with a future refactor. See: https://github.com/react/react/pull/32682#discussion_r2008313082
     it('returns the topmost disconnected element if the fragment and parent are unmounted', async () => {
       const containerRef = React.createRef();
       const parentRef = React.createRef();
@@ -2433,6 +2428,16 @@ describe('FragmentRefs', () => {
         },
       );
 
+      // document is preceding and contains the fragment (Document.ownerDocument is null)
+      expectPosition(fragmentRef.current.compareDocumentPosition(document), {
+        preceding: true,
+        following: false,
+        contains: true,
+        containedBy: false,
+        disconnected: false,
+        implementationSpecific: false,
+      });
+
       // beforeRef is preceding the fragment
       expectPosition(
         fragmentRef.current.compareDocumentPosition(beforeRef.current),
@@ -2520,6 +2525,56 @@ describe('FragmentRefs', () => {
           containedBy: false,
           disconnected: true,
           implementationSpecific: true,
+        },
+      );
+    });
+
+    it('handles the root container and other ancestors above the React tree', async () => {
+      // The root container and anything above it are outside of the React tree,
+      // the same as document, documentElement and body.
+      const outerElement = document.createElement('div');
+      const rootContainer = document.createElement('div');
+      container.appendChild(outerElement);
+      outerElement.appendChild(rootContainer);
+
+      const fragmentRef = React.createRef();
+      const root = ReactDOMClient.createRoot(rootContainer);
+
+      function Test() {
+        return (
+          <div>
+            <Fragment ref={fragmentRef}>
+              <div />
+            </Fragment>
+          </div>
+        );
+      }
+
+      await act(() => root.render(<Test />));
+
+      // The root container precedes and contains the fragment
+      expectPosition(
+        fragmentRef.current.compareDocumentPosition(rootContainer),
+        {
+          preceding: true,
+          following: false,
+          contains: true,
+          containedBy: false,
+          disconnected: false,
+          implementationSpecific: false,
+        },
+      );
+
+      // So does an element between the root container and body
+      expectPosition(
+        fragmentRef.current.compareDocumentPosition(outerElement),
+        {
+          preceding: true,
+          following: false,
+          contains: true,
+          containedBy: false,
+          disconnected: false,
+          implementationSpecific: false,
         },
       );
     });
@@ -3239,7 +3294,6 @@ describe('FragmentRefs', () => {
     function expectLast(arr, test) {
       expect(arr[arr.length - 1]).toBe(test);
     }
-    // @gate enableFragmentRefsScrollIntoView
     it('does not yet support options', async () => {
       const fragmentRef = React.createRef();
       const root = ReactDOMClient.createRoot(container);
@@ -3256,7 +3310,6 @@ describe('FragmentRefs', () => {
     });
 
     describe('with children', () => {
-      // @gate enableFragmentRefsScrollIntoView
       it('settles scroll on the first child by default, or if alignToTop=true', async () => {
         const fragmentRef = React.createRef();
         const childARef = React.createRef();
@@ -3292,7 +3345,6 @@ describe('FragmentRefs', () => {
         expectLast(logs, 'childA');
       });
 
-      // @gate enableFragmentRefsScrollIntoView
       it('calls scrollIntoView on the last child if alignToTop is false', async () => {
         const fragmentRef = React.createRef();
         const childARef = React.createRef();
@@ -3319,7 +3371,6 @@ describe('FragmentRefs', () => {
         expectLast(logs, 'childB');
       });
 
-      // @gate enableFragmentRefsScrollIntoView
       it('handles portaled elements -- same scroll container', async () => {
         const fragmentRef = React.createRef();
         const childARef = React.createRef();
@@ -3360,7 +3411,6 @@ describe('FragmentRefs', () => {
         expectLast(logs, 'childA');
       });
 
-      // @gate enableFragmentRefsScrollIntoView
       it('handles portaled elements -- different scroll container', async () => {
         const fragmentRef = React.createRef();
         const headerChildRef = React.createRef();
@@ -3461,7 +3511,6 @@ describe('FragmentRefs', () => {
     });
 
     describe('without children', () => {
-      // @gate enableFragmentRefsScrollIntoView
       it('calls scrollIntoView on the next sibling by default, or if alignToTop=true', async () => {
         const fragmentRef = React.createRef();
         const siblingARef = React.createRef();
@@ -3495,7 +3544,6 @@ describe('FragmentRefs', () => {
         expect(siblingBRef.current.scrollIntoView).toHaveBeenCalledTimes(1);
       });
 
-      // @gate enableFragmentRefsScrollIntoView
       it('finds host siblings when the empty fragment is nested in a non-host wrapper', async () => {
         const fragmentRef = React.createRef();
         const beforeRef = React.createRef();
@@ -3529,7 +3577,6 @@ describe('FragmentRefs', () => {
         expect(afterRef.current.scrollIntoView).toHaveBeenCalledTimes(0);
       });
 
-      // @gate enableFragmentRefsScrollIntoView
       it('calls scrollIntoView on the prev sibling if alignToTop is false', async () => {
         const fragmentRef = React.createRef();
         const siblingARef = React.createRef();
@@ -3566,7 +3613,6 @@ describe('FragmentRefs', () => {
         expect(siblingBRef.current.scrollIntoView).toHaveBeenCalledTimes(0);
       });
 
-      // @gate enableFragmentRefsScrollIntoView
       it('calls scrollIntoView on the parent if there are no siblings', async () => {
         const fragmentRef = React.createRef();
         const parentRef = React.createRef();
@@ -3586,7 +3632,6 @@ describe('FragmentRefs', () => {
         expect(parentRef.current.scrollIntoView).toHaveBeenCalledTimes(1);
       });
 
-      // @gate enableFragmentRefsScrollIntoView
       it('scrolls the host element when the fallback target is a ShadowRoot container', async () => {
         const fragmentRef = React.createRef();
         const host = document.createElement('div');
@@ -3604,7 +3649,6 @@ describe('FragmentRefs', () => {
         expect(host.scrollIntoView).toHaveBeenCalledTimes(1);
       });
 
-      // @gate enableFragmentRefsScrollIntoView
       it('warns without scrolling when the fallback target is a detached DocumentFragment container', async () => {
         const fragmentRef = React.createRef();
         const root = ReactDOMClient.createRoot(
@@ -3628,7 +3672,6 @@ describe('FragmentRefs', () => {
   });
 
   describe('with text nodes', () => {
-    // @gate enableFragmentRefsTextNodes
     it('getClientRects includes text node bounds', async () => {
       const restoreRange = mockRangeClientRects([
         {x: 0, y: 0, width: 80, height: 16},
@@ -3650,7 +3693,6 @@ describe('FragmentRefs', () => {
       restoreRange();
     });
 
-    // @gate enableFragmentRefsTextNodes
     it('getClientRects includes both text and element bounds', async () => {
       const restoreRange = mockRangeClientRects([
         {x: 0, y: 0, width: 60, height: 16},
@@ -3733,7 +3775,6 @@ describe('FragmentRefs', () => {
       fragmentRef.current.focusLast();
     });
 
-    // @gate enableFragmentRefsTextNodes || !__DEV__
     it('warns when observeUsing is called on text-only fragment', async () => {
       mockIntersectionObserver();
       const fragmentRef = React.createRef();
@@ -3758,7 +3799,6 @@ describe('FragmentRefs', () => {
       );
     });
 
-    // @gate enableFragmentRefsScrollIntoView
     it('scrollIntoView works on text-only fragment using Range API', async () => {
       const restoreRange = mockRangeClientRects([
         {x: 100, y: 200, width: 80, height: 16},
@@ -3788,7 +3828,6 @@ describe('FragmentRefs', () => {
       restoreRange();
     });
 
-    // @gate enableFragmentRefsTextNodes && enableFragmentRefsScrollIntoView
     it('scrollIntoView scrolls to text siblings of an empty fragment using the Range API', async () => {
       const restoreRange = mockRangeClientRects([
         {x: 100, y: 200, width: 80, height: 16},

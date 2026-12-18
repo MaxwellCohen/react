@@ -33,10 +33,14 @@ import {
 } from '../../events/SyntheticEvent';
 
 import {
+  ANIMATION_CANCEL,
   ANIMATION_END,
   ANIMATION_ITERATION,
   ANIMATION_START,
+  TRANSITION_CANCEL,
   TRANSITION_END,
+  TRANSITION_RUN,
+  TRANSITION_START,
 } from '../DOMEventNames';
 import {
   topLevelEventsToReactNames,
@@ -134,12 +138,16 @@ function extractEvents(
     case 'touchstart':
       SyntheticEventCtor = SyntheticTouchEvent;
       break;
+    case ANIMATION_CANCEL:
     case ANIMATION_END:
     case ANIMATION_ITERATION:
     case ANIMATION_START:
       SyntheticEventCtor = SyntheticAnimationEvent;
       break;
+    case TRANSITION_CANCEL:
     case TRANSITION_END:
+    case TRANSITION_RUN:
+    case TRANSITION_START:
       SyntheticEventCtor = SyntheticTransitionEvent;
       break;
     case 'scroll':
@@ -218,6 +226,8 @@ function extractEvents(
       // This is a breaking change that can wait until React 18.
       (domEventName === 'scroll' ||
         domEventName === 'scrollend' ||
+        domEventName === 'toggle' ||
+        domEventName === 'beforetoggle' ||
         domEventName === 'command');
 
     const listeners = accumulateSinglePhaseListeners(
