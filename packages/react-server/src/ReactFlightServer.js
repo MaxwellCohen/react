@@ -5064,15 +5064,11 @@ const NOT_STATIC: {...} = {};
 function checkStaticTaint(value: any): void {
   if (enableTaint) {
     if (typeof value === 'string') {
-      const tainted = TaintRegistryValues.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted.message);
+      if (TaintRegistryValues.size !== 0) {
+        throwIfTaintedValue(value);
       }
     } else {
-      const tainted = TaintRegistryObjects.get(value);
-      if (tainted !== undefined) {
-        throwTaintViolation(tainted);
-      }
+      throwIfTaintedObject(value);
     }
   }
 }
