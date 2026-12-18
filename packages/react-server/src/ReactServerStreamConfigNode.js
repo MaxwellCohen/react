@@ -12,6 +12,7 @@ import type {Writable} from 'stream';
 import {TextEncoder} from 'util';
 import {createHash} from 'crypto';
 import hasOwnProperty from 'shared/hasOwnProperty';
+import {enableFlightHTMLFirst} from 'shared/ReactFeatureFlags';
 
 interface MightBeFlushable {
   flush?: () => void;
@@ -62,6 +63,25 @@ export function beginWriting(destination: Destination) {
 function writeStringChunk(destination: Destination, stringChunk: string) {
   if (stringChunk.length === 0) {
     return;
+  }
+  if (
+    enableFlightHTMLFirst &&
+    stringChunk.length <= 64 &&
+    writtenBytes + stringChunk.length < VIEW_SIZE
+  ) {
+    const view: Uint8Array = currentView as any;
+    let i = 0;
+    for (; i < stringChunk.length; i++) {
+      const code = stringChunk.charCodeAt(i);
+      if (code > 0x7f) {
+        break;
+      }
+      view[writtenBytes + i] = code;
+    }
+    if (i === stringChunk.length) {
+      writtenBytes += i;
+      return;
+    }
   }
   // maximum possible view needed to encode entire string
   if (stringChunk.length * 3 > VIEW_SIZE) {

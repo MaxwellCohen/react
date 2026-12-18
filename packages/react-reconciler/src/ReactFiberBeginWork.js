@@ -112,6 +112,7 @@ import {
   enableProfilerCommitHooks,
   enableProfilerTimer,
   enableScopeAPI,
+  enableSuspenseThrottleConfig,
   enableSchedulingProfiler,
   enableTransitionTracing,
   enableLegacyHidden,
@@ -119,6 +120,7 @@ import {
   enableCPUSuspense,
   enableViewTransition,
 } from 'shared/ReactFeatureFlags';
+import {validateSuspenseThrottle} from 'shared/ReactSuspenseThrottle';
 import shallowEqual from 'shared/shallowEqual';
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
 import getComponentNameFromType from 'shared/getComponentNameFromType';
@@ -272,6 +274,8 @@ import {
   getWorkInProgressRoot,
   getLanesOfHiddenUpdatesNotInRender,
   peekDeferredLane,
+  markSuspenseListRetry,
+  shouldThrottleSuspenseReveal,
 } from './ReactFiberWorkLoop';
 import {enqueueConcurrentRenderForLane} from './ReactFiberConcurrentUpdates';
 import {pushCacheProvider, CacheContext} from './ReactFiberCacheComponent';
@@ -2453,6 +2457,12 @@ function updateSuspenseComponent(
     if (shouldSuspend(workInProgress)) {
       workInProgress.flags |= DidCapture;
     }
+    if (enableSuspenseThrottleConfig) {
+      validateSuspenseThrottle(
+        nextProps.unstable_throttle,
+        'The `unstable_throttle` prop on <Suspense>',
+      );
+    }
   }
 
   let showFallback = false;
@@ -2610,6 +2620,22 @@ function updateSuspenseComponent(
           renderLanes,
         );
       }
+    }
+
+    if (
+      enableSuspenseThrottleConfig &&
+      !showFallback &&
+      prevState !== null &&
+      !isCurrentTreeHidden() &&
+      shouldThrottleSuspenseReveal(workInProgress)
+    ) {
+      // Leave work on this boundary so the next retry can prepare its
+      // content while its commit is throttled.
+      workInProgress.lanes = mergeLanes(
+        workInProgress.lanes,
+        pickArbitraryLane(renderLanes),
+      );
+      showFallback = true;
     }
 
     if (showFallback) {
@@ -3484,6 +3510,9 @@ function updateSuspenseListComponent(
     const didSuspendBefore =
       current !== null && (current.flags & DidCapture) !== NoFlags;
     if (didSuspendBefore) {
+      if (enableSuspenseThrottleConfig && revealOrder === 'together') {
+        markSuspenseListRetry();
+      }
       // If we previously forced a fallback, we need to schedule work
       // on any nested boundaries to let them know to try to render
       // again. This is the same as context updating.
