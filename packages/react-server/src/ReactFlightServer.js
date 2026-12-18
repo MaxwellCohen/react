@@ -743,6 +743,8 @@ export type Request = {
   stubbedEntry: null | StubbedRowsEntry,
   // enableFlightHTMLFirst: what copyStaticHostNode returned for each element.
   staticHostCache: null | WeakMap<any, mixed>,
+  // enableFlightHTMLFirst: whether markNotStatic has marked any element.
+  staticHostMarked: boolean,
   identifierCount: number,
   taintCleanupQueue: Array<string | bigint>,
   ledgers: null | RequestLedgers,
@@ -935,6 +937,7 @@ function RequestInstance(
     }
   }
   this.staticHostCache = enableFlightHTMLFirst ? new WeakMap() : null;
+  this.staticHostMarked = false;
   this.identifierCount = 1;
   this.taintCleanupQueue = cleanupQueue;
   this.ledgers = null;
@@ -5010,7 +5013,11 @@ function findParserNesting(
   }
   const node: any = children;
   const tag: string = node.type;
-  if ((request.staticHostCache as any).get(node) === NOT_STATIC) {
+  // Only markNotStatic can leave a NOT_STATIC element below a cached copy.
+  if (
+    request.staticHostMarked &&
+    (request.staticHostCache as any).get(node) === NOT_STATIC
+  ) {
     return node;
   }
   if (paragraph !== null && closesParagraph.has(tag)) {
@@ -5045,6 +5052,7 @@ function findParserNesting(
 // Keeps the elements of `node` out of stubs, so that the part of the tree that
 // the parser rewrites is rendered by React and not adopted from the DOM.
 function markNotStatic(request: Request, children: mixed): void {
+  request.staticHostMarked = true;
   if (isArray(children)) {
     for (let i = 0; i < children.length; i++) {
       markNotStatic(request, children[i]);
