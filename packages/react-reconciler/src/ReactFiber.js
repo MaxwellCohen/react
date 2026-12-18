@@ -168,6 +168,7 @@ function FiberNode(
   this.childLanes = NoLanes;
 
   this.alternate = null;
+  this.suspendedAttempt = null;
 
   if (enableProfilerTimer) {
     // Note: The following is done to avoid a v8 performance cliff.
@@ -263,6 +264,7 @@ function createFiberImplObject(
     childLanes: NoLanes,
 
     alternate: null,
+    suspendedAttempt: null,
 
     // dynamic properties at the end for more efficient hermes bytecode
     tag,
