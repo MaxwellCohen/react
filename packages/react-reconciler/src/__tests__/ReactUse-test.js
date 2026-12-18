@@ -1084,7 +1084,7 @@ describe('ReactUse', () => {
     expect(root).toMatchRenderedOutput('aguacate avocat');
   });
 
-  // @gate enableSuspendingDuringWorkLoop
+  // @gate enableSuspendedMemoReuse
   it(
     'wrap an async function with useMemo to skip running the function ' +
       'twice when loading new data',

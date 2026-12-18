@@ -28,6 +28,7 @@ import type {TransitionStatus} from './ReactFizzConfig';
 import {readContext as readContextImpl} from './ReactFizzNewContext';
 import {getTreeId} from './ReactFizzTreeContext';
 import {
+  SuspenseException,
   createThenableState,
   trackUsedThenable,
   readPreviousThenable,
@@ -48,7 +49,7 @@ import {
   REACT_MEMO_CACHE_SENTINEL,
   REACT_STORE_TYPE,
 } from 'shared/ReactSymbols';
-import {enableStore} from 'shared/ReactFeatureFlags';
+import {enableStore, enableSuspendedMemoReuse} from 'shared/ReactFeatureFlags';
 import {checkAttributeStringCoercion} from 'shared/CheckStringCoercion';
 import {getFormState} from './ReactFizzServer';
 
@@ -305,6 +306,15 @@ export function prepareToUseHooks(
   actionStateMatchingIndex = -1;
   thenableIndexCounter = 0;
   thenableState = prevThenableState;
+  const saved =
+    enableSuspendedMemoReuse && prevThenableState !== null
+      ? (prevThenableState as any)._hooks
+      : undefined;
+  if (saved !== undefined) {
+    (prevThenableState as any)._hooks = undefined;
+    currentlyRenderingComponent = saved[0];
+    firstWorkInProgressHook = saved[1];
+  }
 }
 
 export function prepareToUseThenableState(
@@ -345,9 +355,23 @@ export function finishHooks(
   return children;
 }
 
-export function getThenableStateAfterSuspending(): null | ThenableState {
-  const state = thenableState;
+export function resetHooksAfterThrow(thrownValue: mixed): null | ThenableState {
+  let state = thrownValue === SuspenseException ? thenableState : null;
+  if (
+    enableSuspendedMemoReuse &&
+    currentlyRenderingComponent !== null &&
+    firstWorkInProgressHook !== null
+  ) {
+    if (state === null) {
+      state = createThenableState();
+    }
+    (state as any)._hooks = [
+      currentlyRenderingComponent,
+      firstWorkInProgressHook,
+    ];
+  }
   thenableState = null;
+  resetHooksState();
   return state;
 }
 
@@ -895,10 +919,19 @@ export function readPreviousThenableFromState<T>(): T | void {
 }
 
 function useMemoCache(size: number): Array<mixed> {
+  const hook = enableSuspendedMemoReuse ? createWorkInProgressHook() : null;
+  if (
+    hook !== null &&
+    hook.memoizedState !== null &&
+    hook.memoizedState.length === size
+  ) {
+    return hook.memoizedState;
+  }
   const data = new Array<any>(size);
   for (let i = 0; i < size; i++) {
     data[i] = REACT_MEMO_CACHE_SENTINEL;
   }
+  if (hook !== null) hook.memoizedState = data;
   return data;
 }
 

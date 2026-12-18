@@ -81,6 +81,9 @@ export type Dependencies = {
 export type MemoCache = {
   data: Array<Array<any>>,
   index: number,
+  // With enableSuspendedMemoReuse: the data of the other pass of a render with
+  // render phase updates.
+  earlier?: Array<Array<any>>,
 };
 
 // A Fiber is work on a Component that needs to be done or was done. There can
@@ -171,6 +174,10 @@ export type Fiber = {
   // eventually have a pair. There are cases when we can clean up pairs to save
   // memory if we need to.
   alternate: Fiber | null,
+
+  // With enableSuspendedMemoReuse: the render of this position that suspended
+  // before it committed. Not copied to the alternate.
+  suspendedAttempt: mixed,
 
   // Time spent rendering this Fiber and its descendants for the current update.
   // This tells us how well the tree makes use of sCU for memoization.

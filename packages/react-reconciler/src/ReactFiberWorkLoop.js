@@ -70,6 +70,7 @@ import {
   enableThrottledScheduling,
   enableViewTransition,
   enableGestureTransition,
+  enableSuspendedMemoReuse,
   enableDefaultTransitionIndicator,
 } from 'shared/ReactFeatureFlags';
 import {resetOwnerStackLimit} from 'shared/ReactOwnerStackReset';
@@ -2149,7 +2150,12 @@ function finalizeRender(lanes: Lanes, finalizationTime: number): void {
   }
 }
 
+export let renderAttempt: number = 0;
+
 function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
+  if (enableSuspendedMemoReuse) {
+    renderAttempt++;
+  }
   if (enableProfilerTimer && enableComponentPerformanceTrack) {
     // The order of tracks within a group are determined by the earliest start time.
     // Are tracks should show up in priority order and we should ideally always show
