@@ -835,19 +835,12 @@ describe('ReactFlightTurbopackDOMTee', () => {
     expect(fromBytes).toContain('href="early.css"');
     // Reading the bytes in the same process, the late hint's row is parsed in
     // the stream's data event, which runs inside the Flight render's flush.
-    // Fizz can't find its request there, so the hint is lost. The tee
-    // dispatches it in the reader's context.
-    expect(fromBytes).not.toContain('src="late.js"');
-    if (gate(flags => flags.enableFlightTee)) {
-      expect(fromTee).toBe(
-        fromBytes.replace(
-          '<div hidden id="S:0">',
-          '<script src="late.js" async=""></script><div hidden id="S:0">',
-        ),
-      );
-    } else {
-      expect(fromTee).toBe(fromBytes);
-    }
+    // Fizz keeps its in-flight request resolvable there, so the hint reaches
+    // it through the bytes as well as through the tee.
+    expect(fromBytes).toContain(
+      '<script src="late.js" async=""></script><div hidden id="S:0">',
+    );
+    expect(fromTee).toBe(fromBytes);
   });
 
   // @gate enableFlightTee
