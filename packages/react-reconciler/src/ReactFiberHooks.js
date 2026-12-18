@@ -27,6 +27,7 @@ import type {Lanes, Lane} from './ReactFiberLane';
 import type {HookFlags} from './ReactHookEffectTags';
 import type {Flags} from './ReactFiberFlags';
 import type {HeldLaneStorage} from './ReactFiberLaneStorage';
+import type {LaneStorage} from './ReactInternalTypes';
 import type {TransitionStatus} from './ReactFiberConfig';
 import type {ScheduledGesture} from './ReactFiberGestureScheduler';
 
@@ -90,6 +91,7 @@ import {
 } from './ReactWorkTags';
 import {
   getLaneStorageOfPosition,
+  getLaneStorage,
   peekLaneStorage,
   getOwnLanesInRender,
   getHeldLaneStorageInRender,
@@ -1099,6 +1101,56 @@ let lanesWithSavedRenders: Lanes = NoLanes;
 // Set on a fiber without an attempt, so its children stop looking there. A
 // save replaces it on each fiber of the saved path and their alternates.
 const noAttempt: SuspendedRender = createAttempt(null);
+// A store moves a write that a commit skipped into a new lane. That lane's
+// storage then stands in for the storage the write's suspended render was
+// saved in, with the update lanes it processed.
+type CarriedRender = {storage: LaneStorage, updateLanes: Lanes};
+const carriedRenders: WeakMap<
+  LaneStorage,
+  Array<CarriedRender>,
+> = new WeakMap();
+let hasCarriedRenders = false;
+
+export function carrySuspendedRenders(fiber: Fiber, lane: Lane): void {
+  const attempt = getAttemptOf(fiber);
+  if (attempt === null || attempt === noAttempt || attempt.storages === null) {
+    return;
+  }
+  const from = attempt.storages.storage;
+  // Storage that is still live is found directly.
+  let lanes = getLanesWithStorage();
+  while (lanes !== NoLanes) {
+    const index = pickArbitraryLaneIndex(lanes);
+    lanes &= ~(1 << index);
+    if (peekLaneStorage(index) === from) return;
+  }
+  const index = pickArbitraryLaneIndex(lane);
+  const to = getLaneStorage(index);
+  let carried = carriedRenders.get(to);
+  if (carried === undefined) {
+    carried = [];
+    carriedRenders.set(to, carried);
+  }
+  carried.push({storage: from, updateLanes: attempt.updateLanes});
+  hasCarriedRenders = true;
+  lanesWithSavedRenders |= lane;
+}
+
+// The update lanes of the render a lane carries for this attempt, if any.
+function getCarriedUpdateLanes(
+  attempt: SuspendedRender,
+  index: number,
+): Lanes | null {
+  const own = peekLaneStorage(index);
+  const carried = own === null ? undefined : carriedRenders.get(own);
+  if (carried === undefined) return null;
+  for (let s = attempt.storages; s != null; s = s.next) {
+    for (let i = 0; i < carried.length; i++) {
+      if (carried[i].storage === s.storage) return carried[i].updateLanes;
+    }
+  }
+  return null;
+}
 
 // The attempt of a fiber, or of its alternate. Null if not known yet.
 function getAttemptOf(fiber: Fiber): SuspendedRender | null {
@@ -1266,6 +1318,14 @@ function getReusable(attempt: SuspendedRender | null): SuspendedRender | null {
         if (peekLaneStorage(index) === storage) return a;
       }
     }
+    if (hasCarriedRenders) {
+      let remaining = ownLanes;
+      while (remaining !== NoLanes) {
+        const index = pickArbitraryLaneIndex(remaining);
+        remaining &= ~(1 << index);
+        if (getCarriedUpdateLanes(a, index) !== null) return a;
+      }
+    }
   }
   return null;
 }
@@ -1354,8 +1414,21 @@ function canReuseMemoCache(
 ): boolean {
   if (current === null) return true;
   const committed = saved.committedProps;
-  if (committed === null || saved.updateLanes !== getUpdateLanes())
-    return false;
+  if (committed === null) return false;
+  const updateLanes = getUpdateLanes();
+  let resumedLanes = saved.updateLanes;
+  if (resumedLanes !== updateLanes) {
+    // A write the store moved to a new lane processes the same updates.
+    if (
+      !hasCarriedRenders ||
+      (updateLanes & (updateLanes - 1)) !== NoLanes ||
+      getCarriedUpdateLanes(saved, pickArbitraryLaneIndex(updateLanes)) !==
+        resumedLanes
+    ) {
+      return false;
+    }
+    resumedLanes = updateLanes;
+  }
   const pending = saved.pendingProps;
   if (pending !== props && pending !== committed) {
     for (const key in {...props, ...pending}) {
@@ -1365,8 +1438,8 @@ function canReuseMemoCache(
     }
   }
   const resumingTransition =
-    includesOnlyTransitions(saved.updateLanes) &&
-    includesSomeLane(current.lanes, saved.updateLanes);
+    includesOnlyTransitions(resumedLanes) &&
+    includesSomeLane(current.lanes, resumedLanes);
   let hook = current.memoizedState;
   for (
     let prev = saved.hooks;

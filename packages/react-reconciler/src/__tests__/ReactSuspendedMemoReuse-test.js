@@ -2344,6 +2344,77 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse && enableStore
+  it('keeps the memo of a suspended store update when an unrelated store changes', async () => {
+    const id = React.unstable_createStore('A');
+    const theme = React.unstable_createStore(0);
+    function Reader() {
+      const t = use(theme);
+      const text = use(id);
+      const promise = useMemo(() => getAsyncText(text), [text]);
+      return <Text text={use(promise) + t} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<Reader />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A0']);
+
+    await act(() => id.set('B'));
+    assertLog(['Async text requested [B]', 'Loading...']);
+    expect(root).toMatchRenderedOutput('A0');
+
+    await act(() => theme.set(1));
+    assertLog(['Loading...', 'A1', 'Loading...']);
+    expect(root).toMatchRenderedOutput('A1');
+
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B1']);
+    expect(root).toMatchRenderedOutput('B1');
+  });
+
+  // @gate enableSuspendedMemoReuse && enableStore
+  it('compiled: keeps the cache of a suspended store update when an unrelated store changes', async () => {
+    const id = React.unstable_createStore('A');
+    const theme = React.unstable_createStore(0);
+    // React Compiler output for:
+    //   const t = use(theme);
+    //   const text = use(id);
+    //   const promise = useMemo(() => getAsyncText(text), [text]);
+    //   return <Text text={use(promise) + t} />;
+    function Reader() {
+      const $ = c(2);
+      const t = use(theme);
+      const text = use(id);
+      let t1;
+      if ($[0] !== text) {
+        t1 = getAsyncText(text);
+        $[0] = text;
+        $[1] = t1;
+      } else {
+        t1 = $[1];
+      }
+      return <Text text={use(t1) + t} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<Reader />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A0']);
+
+    await act(() => id.set('B'));
+    assertLog(['Async text requested [B]', 'Loading...']);
+    expect(root).toMatchRenderedOutput('A0');
+
+    await act(() => theme.set(1));
+    assertLog(['Loading...', 'A1', 'Loading...']);
+    expect(root).toMatchRenderedOutput('A1');
+
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B1']);
+    expect(root).toMatchRenderedOutput('B1');
+  });
+
+  // @gate enableSuspendedMemoReuse && enableStore
   it('does not show a stale store value when a Transition retries after the store changed', async () => {
     const id = React.unstable_createStore('A');
     function Reader() {
