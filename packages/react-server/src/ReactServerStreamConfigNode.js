@@ -152,6 +152,19 @@ function writeViewChunk(
 
     return;
   }
+  if (
+    enableFlightHTMLFirst &&
+    chunk.byteLength <= 16 &&
+    writtenBytes + chunk.byteLength < VIEW_SIZE
+  ) {
+    // A typed array set() costs more than a loop for the short tag chunks.
+    const view: Uint8Array = currentView as any;
+    for (let i = 0; i < chunk.byteLength; i++) {
+      view[writtenBytes + i] = chunk[i];
+    }
+    writtenBytes += chunk.byteLength;
+    return;
+  }
   if (chunk.byteLength > VIEW_SIZE) {
     // this chunk may overflow a single view which implies it was not
     // one that is cached by the streaming renderer. We will enqueu
@@ -324,9 +337,19 @@ export function typedArrayToBinaryChunk(
 }
 
 export function byteLengthOfChunk(chunk: Chunk | PrecomputedChunk): number {
-  return typeof chunk === 'string'
-    ? Buffer.byteLength(chunk, 'utf8')
-    : chunk.byteLength;
+  if (typeof chunk !== 'string') {
+    return chunk.byteLength;
+  }
+  if (enableFlightHTMLFirst && chunk.length <= 64) {
+    let i = 0;
+    while (i < chunk.length && chunk.charCodeAt(i) <= 0x7f) {
+      i++;
+    }
+    if (i === chunk.length) {
+      return i;
+    }
+  }
+  return Buffer.byteLength(chunk, 'utf8');
 }
 
 export function byteLengthOfBinaryChunk(chunk: BinaryChunk): number {
