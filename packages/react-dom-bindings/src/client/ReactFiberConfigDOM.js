@@ -4792,7 +4792,6 @@ function patchCheckedStaticElement(
     if (typeof item === 'string') {
       // One run of text: the text nodes and separators at the cursor.
       let text = '';
-      const start = node;
       let end = node;
       while (
         end != null &&
@@ -4804,7 +4803,7 @@ function patchCheckedStaticElement(
         }
         end = end.nextSibling;
       }
-      if (text !== item || start === end) {
+      if (text !== item) {
         while (node !== end && node != null) {
           const next: any = node.nextSibling;
           instance.removeChild(node);
@@ -4820,18 +4819,12 @@ function patchCheckedStaticElement(
       node != null &&
       node.nodeType === ELEMENT_NODE &&
       node.nodeName.toLowerCase() === element.type.toLowerCase() &&
-      (matchStaticElement(
+      patchCheckedStaticElement(
         node as any,
         element.type,
         element.props,
         twinDocument,
-      ) ||
-        patchCheckedStaticElement(
-          node as any,
-          element.type,
-          element.props,
-          twinDocument,
-        ))
+      )
     ) {
       node = node.nextSibling;
       continue;

@@ -5397,9 +5397,8 @@ function tryStubHostElement(
 // enforced, so apply the same checks to the value before handing it out.
 function assertNoTaint(value: any, seen: Set<any>): void {
   if (typeof value === 'string' || typeof value === 'bigint') {
-    const tainted = TaintRegistryValues.get(value);
-    if (tainted !== undefined) {
-      throwTaintViolation(tainted.message);
+    if (TaintRegistryValues.size !== 0) {
+      throwIfTaintedValue(value);
     }
     return;
   }
@@ -5407,10 +5406,7 @@ function assertNoTaint(value: any, seen: Set<any>): void {
     return;
   }
   seen.add(value);
-  const tainted = TaintRegistryObjects.get(value);
-  if (tainted !== undefined) {
-    throwTaintViolation(tainted);
-  }
+  throwIfTaintedObject(value);
   if (value.$$typeof === REACT_ELEMENT_TYPE) {
     assertNoTaint(value.props, seen);
   } else if (isArray(value)) {
