@@ -2180,7 +2180,7 @@ describe('ReactSuspendedMemoReuse', () => {
   // Transition lanes are reused once they run out. A Transition that gets the
   // lane of one that is still suspended processes the same lanes but more
   // updates, so it must not show what the earlier render computed.
-  // @gate enableSuspendedMemoReuse || enableResumingInterruptedRenders
+  // @gate enableSuspendedMemoReuse
   it('compiled: a Transition that reuses the lane of a suspended one does not show its values', async () => {
     let setText;
     function Parent() {

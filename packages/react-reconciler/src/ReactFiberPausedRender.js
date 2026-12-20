@@ -106,11 +106,11 @@ import {
   SuspenseComponent,
   SuspenseListComponent,
 } from './ReactWorkTags';
-import {getRetryWakeables} from './ReactFiberSuspenseComponent';
 import {
   getHeldLaneStorageInRender,
   getLaneStorageOfPosition,
 } from './ReactFiberLaneStorage';
+import {getRetryWakeables} from './ReactFiberSuspenseComponent';
 
 // When an update interrupts a render, the unfinished tree is kept, and the
 // render continues from it later. There can be any number of paused trees.
@@ -788,10 +788,6 @@ function readsChangedContext(
   return false;
 }
 
-function getKeyOrIndex(child: Fiber): string | number {
-  return typeof child.key === 'string' ? child.key : child.index;
-}
-
 function wasHiddenSince(root: FiberRoot, fiber: Fiber, since: number): boolean {
   const current = fiber.alternate;
   if (
@@ -1306,16 +1302,22 @@ function snapshot(fiber: Fiber, renderLanes: Lanes): PausedHooks {
 
 // Completed work stays on the paused tree. For components that need to
 // restart, preserve the hooks before beginAgain resets the temporary fiber.
+// A mount gets new state and refs, and the compiler doesn't compare those, so
+// its cache could call old ones. Suspended mounts restore their hooks with
+// the cache through findSuspendedRender instead.
 export function keepMemoCache(fiber: Fiber, renderLanes: Lanes): void {
+  const render = resumedRender;
+  const current = fiber.alternate;
   if (
-    resumedRender !== null &&
+    render !== null &&
     canHaveHooks(fiber) &&
     fiber.updateQueue !== null &&
-    (fiber.alternate === null ||
-      fiber.updateQueue !== fiber.alternate.updateQueue)
+    current !== null &&
+    // Otherwise it's from the current fiber, because it hasn't rendered yet.
+    fiber.updateQueue !== current.updateQueue
   ) {
     const saved = snapshot(fiber, renderLanes);
-    if (saved.memoCache !== null) resumedRender.hooks.set(fiber, saved);
+    if (saved.memoCache !== null) render.hooks.set(fiber, saved);
   }
 }
 
@@ -1368,20 +1370,25 @@ function saveSuspendedHooks(
       if (previous !== null) saved.children = previous.children;
     }
     if (child !== null && child.alternate === null && below !== null) {
-      if (saved.children === null) saved.children = new Map();
+      let children = saved.children;
+      if (children === null) children = saved.children = new Map();
       const position = getKeyOrIndex(child);
       let last = below;
-      for (let n = saved.children.get(position); n != null; n = n.other) {
+      for (
+        let n: PausedHooks | null | void = children.get(position);
+        n != null;
+        n = n.other
+      ) {
         if (n.type !== below.type) {
           last.other = n;
           last = n;
         }
       }
       last.other = null;
-      saved.children.set(position, below);
+      children.set(position, below);
     }
     render.hooks.set(permanent, saved);
-    for (let s = storages; s !== null; s = s.next) {
+    for (let s: HeldLaneStorage | null = storages; s !== null; s = s.next) {
       const index = s.storage.get(key);
       if (index === undefined) {
         s.storage.set(key, {hooks: render.hooks, carried: NoLane});
@@ -1402,15 +1409,17 @@ function lookup(storage: HookSnapshots, fiber: Fiber): PausedHooks | null {
   let saved: PausedHooks | null | void = storage.get(node);
   if (saved !== undefined) return saved;
   const path: Array<Fiber> = [];
-  while (saved === undefined && node.return !== null) {
+  let parent = node.return;
+  while (saved === undefined && parent !== null) {
     path.push(node);
-    node = getPermanentFiber(node.return);
+    node = getPermanentFiber(parent);
+    parent = node.return;
     saved = storage.get(node);
   }
   for (let i = path.length - 1; i >= 0; i--) {
     const child = path[i];
     const type = child.elementType ?? child.tag;
-    let n =
+    let n: PausedHooks | null | void =
       saved != null && saved.children !== null
         ? saved.children.get(getKeyOrIndex(child))
         : undefined;
@@ -1426,7 +1435,7 @@ function findSnapshot(
   key: Fiber,
   fiber: Fiber,
 ): PausedHooks | null {
-  for (let s = storages; s !== null; s = s.next) {
+  for (let s: HeldLaneStorage | null = storages; s !== null; s = s.next) {
     const index = s.storage.get(key);
     if (index !== undefined) {
       const saved = lookup(index.hooks, fiber);
@@ -1445,15 +1454,16 @@ export function findSuspendedRender(
   renderLanes: Lanes,
 ): PausedHooks | null {
   const lanes = renderLanes & getLanesWithStorage();
+  const root = currentRoot;
   if (
-    currentRoot === null ||
+    root === null ||
     (lanes === NoLanes && getHeldLaneStorageInRender() === null)
   ) {
     return null;
   }
   return findSnapshot(
     getLaneStorageOfPosition(lanes),
-    getPermanentFiber(currentRoot.current),
+    getPermanentFiber(root.current),
     getPermanentFiber(fiber),
   );
 }
