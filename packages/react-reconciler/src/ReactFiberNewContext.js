@@ -204,7 +204,7 @@ export function popProvider(
 export function scheduleContextWorkOnParentPath(
   parent: Fiber | null,
   renderLanes: Lanes,
-  propagationRoot: Fiber,
+  propagationRoot: Fiber | null,
 ) {
   // Update the child lanes of all the ancestors, including the alternates.
   let node = parent;

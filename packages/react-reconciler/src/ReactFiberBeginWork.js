@@ -112,8 +112,10 @@ import {
   enableLegacyHidden,
   enableCPUSuspense,
   enableViewTransition,
+  enableStore,
 } from 'shared/ReactFeatureFlags';
 import {validateSuspenseThrottle} from 'shared/ReactSuspenseThrottle';
+import {suspendIfStoreActionPending} from './ReactFiberStore';
 import shallowEqual from 'shared/shallowEqual';
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
 import getComponentNameFromType from 'shared/getComponentNameFromType';
@@ -895,6 +897,15 @@ function updateOffscreenComponent(
     workInProgress.memoizedState = null;
   }
 
+  if (enableStore && current !== null) {
+    // Only replace the previous retry subscriptions when we actually try
+    // the hidden children again. The earlier deferred pass still needs them.
+    const queue: OffscreenQueue | null = workInProgress.updateQueue as any;
+    if (queue !== null && queue.storeReads != null) {
+      workInProgress.updateQueue = {...queue, storeReads: null};
+      workInProgress.flags |= Update;
+    }
+  }
   reconcileChildren(current, workInProgress, nextChildren, renderLanes);
   return workInProgress.child;
 }
@@ -1899,6 +1910,9 @@ function updateHostRoot(
   }
 
   suspendIfUpdateReadFromEntangledAsyncAction();
+  if (enableStore) {
+    suspendIfStoreActionPending();
+  }
 
   // Caution: React DevTools currently depends on this property
   // being called "element".
@@ -3934,6 +3948,9 @@ function attemptEarlyBailoutIfNoScheduledUpdate(
         pushRootMarkerInstance(workInProgress);
       }
 
+      if (enableStore) {
+        suspendIfStoreActionPending();
+      }
       resetHydrationState();
       break;
     }

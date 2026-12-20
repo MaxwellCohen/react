@@ -30,6 +30,7 @@ import {
   enableGestureTransition,
   disableClientCache,
   enableResumingInterruptedRenders,
+  enableStore,
 } from 'shared/ReactFeatureFlags';
 import {isDevToolsPresent} from './ReactFiberDevToolsHook';
 import {clz32} from './clz32';
@@ -901,7 +902,7 @@ function releaseLane(index: number): void {
 // Each root holds a lane once, regardless of how many updates it receives.
 // Events, async actions, and commits can hold a lane without a pending root.
 function holdRootLanes(root: FiberRoot, lanes: Lanes): void {
-  if (disableClientCache) return;
+  if (disableClientCache && !enableStore) return;
   lanes &= ~root.pendingLanes;
   while (lanes !== NoLanes) {
     const index = pickArbitraryLaneIndex(lanes);
@@ -911,12 +912,12 @@ function holdRootLanes(root: FiberRoot, lanes: Lanes): void {
 }
 
 function releaseRootLane(index: number): void {
-  if (disableClientCache) return;
+  if (disableClientCache && !enableStore) return;
   releaseLane(index);
 }
 
 export function holdLanes(lanes: Lanes): void {
-  if (disableClientCache) return;
+  if (disableClientCache && !enableStore) return;
   while (lanes !== NoLanes) {
     const index = pickArbitraryLaneIndex(lanes);
     lanes &= ~(1 << index);
@@ -925,7 +926,7 @@ export function holdLanes(lanes: Lanes): void {
 }
 
 export function releaseLanes(lanes: Lanes): void {
-  if (disableClientCache) return;
+  if (disableClientCache && !enableStore) return;
   while (lanes !== NoLanes) {
     const index = pickArbitraryLaneIndex(lanes);
     lanes &= ~(1 << index);
