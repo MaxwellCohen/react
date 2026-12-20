@@ -113,6 +113,7 @@ import {
 
 import getComponentNameFromFiber from 'react-reconciler/src/getComponentNameFromFiber';
 import is from 'shared/objectIs';
+import shallowEqual from 'shared/shallowEqual';
 import isArray from 'shared/isArray';
 import {
   markWorkInProgressReceivedUpdate,
@@ -1065,11 +1066,27 @@ function resumeSuspendedRender(current: Fiber | null, props: any): boolean {
   if (saved === null) {
     return false;
   }
-  const memoCache = saved.memoCache;
+  let memoCache = saved.memoCache;
+  let canReuse =
+    memoCache !== null && canReuseMemoCache(saved, current, props, renderLanes);
   if (
-    memoCache !== null &&
-    canReuseMemoCache(saved, current, props, renderLanes)
+    current === null ? !shallowEqual(saved.renderedProps, props) : !canReuse
   ) {
+    // A render for other lanes may have replaced the snapshot of this one.
+    for (let other = saved.replaced; other !== null; other = other.replaced) {
+      if (
+        current === null
+          ? // Any snapshot can start a mount. Prefer the one of these props.
+            shallowEqual(other.renderedProps, props)
+          : canReuseMemoCache(other, current, props, renderLanes)
+      ) {
+        memoCache = other.memoCache;
+        canReuse = true;
+        break;
+      }
+    }
+  }
+  if (memoCache !== null && canReuse) {
     const updateQueue = createFunctionComponentUpdateQueue();
     const earlier = memoCache.earlier;
     updateQueue.memoCache = enableNoCloningMemoCache

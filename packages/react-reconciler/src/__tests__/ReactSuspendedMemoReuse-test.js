@@ -28,6 +28,7 @@ let StrictMode;
 let startTransition;
 let pendingTextRequests;
 let assertLog;
+let waitFor;
 let assertConsoleErrorDev;
 
 // When a component suspends, the hooks of that render (and of the function
@@ -60,6 +61,7 @@ describe('ReactSuspendedMemoReuse', () => {
 
     const InternalTestUtils = require('internal-test-utils');
     assertLog = InternalTestUtils.assertLog;
+    waitFor = InternalTestUtils.waitFor;
     assertConsoleErrorDev = InternalTestUtils.assertConsoleErrorDev;
 
     pendingTextRequests = new Map();
@@ -870,6 +872,85 @@ describe('ReactSuspendedMemoReuse', () => {
     await act(() => resolveTextRequests('B'));
     assertLog(['B']);
     expect(root).toMatchRenderedOutput('BD');
+  });
+
+  // An urgent update renders the content behind a fallback with the committed
+  // props while a Transition renders it with new ones. Each render must still
+  // find the promise it created, though the other saved over it.
+  [
+    ['useMemo', AsyncText],
+    ['compiled', CompiledAsyncText],
+  ].forEach(([name, Row]) => {
+    // @gate enableSuspendedMemoReuse
+    it(`${name}: an urgent render and a Transition behind the same fallback keep their own promises`, async () => {
+      let setCount;
+      function App({text}) {
+        const [count, _setCount] = useState(0);
+        setCount = _setCount;
+        return (
+          <>
+            <Text text={'Count ' + count} />
+            {boundary(<Row text={text} />)}
+          </>
+        );
+      }
+
+      const root = ReactNoop.createRoot();
+      await act(() => root.render(<App text="A" />));
+      assertLog(['Count 0', 'Async text requested [A]', 'Loading...']);
+
+      await act(async () => {
+        startTransition(() => root.render(<App text="B" />));
+        await waitFor(['Count 0', 'Async text requested [B]', 'Loading...']);
+        // Renders A again behind the fallback without requesting it again.
+        ReactNoop.flushSync(() => setCount(1));
+        assertLog(['Count 1', 'Loading...']);
+      });
+      // The Transition renders B again without requesting it again.
+      assertLog(['Count 1', 'Loading...']);
+      expect(root).toMatchRenderedOutput('Count 1Loading...');
+
+      await act(() => resolveTextRequests('B'));
+      assertLog(['B']);
+      expect(root).toMatchRenderedOutput('Count 1B');
+    });
+
+    // @gate enableSuspendedMemoReuse
+    it(`${name}: a Transition waiting on data keeps its promise when an urgent update restarts it`, async () => {
+      let setCount;
+      function App({text}) {
+        const [count, _setCount] = useState(0);
+        setCount = _setCount;
+        return (
+          <>
+            <Text text={'Count ' + count} />
+            {boundary(<Row text={text} />)}
+          </>
+        );
+      }
+
+      const root = ReactNoop.createRoot();
+      await act(() => root.render(<App text="A" />));
+      assertLog(['Count 0', 'Async text requested [A]', 'Loading...']);
+      await act(() => resolveTextRequests('A'));
+      assertLog(['A']);
+
+      await act(async () => {
+        startTransition(() => root.render(<App text="B" />));
+        // B waits on its data in place instead of showing the fallback.
+        await waitFor(['Count 0', 'Async text requested [B]']);
+        ReactNoop.flushSync(() => setCount(1));
+        // The compiled Row keeps its element, so only the other Text logs.
+        assertLog(name === 'compiled' ? ['Count 1'] : ['Count 1', 'A']);
+      });
+      // The restarted Transition does not request B again.
+      assertLog(['Count 1', 'Loading...']);
+      expect(root).toMatchRenderedOutput('Count 1A');
+
+      await act(() => resolveTextRequests('B'));
+      assertLog(['B']);
+      expect(root).toMatchRenderedOutput('Count 1B');
+    });
   });
 
   // ---------------------------------------------------------------------------

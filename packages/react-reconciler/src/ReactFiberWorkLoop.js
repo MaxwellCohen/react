@@ -449,6 +449,7 @@ import {
   resumedRender,
   markCaptured,
   markThrew,
+  saveSuspendedUnitOfWork,
   markUnwound,
   pauseRender,
   releasePausedRendersOnCommit,
@@ -2275,6 +2276,17 @@ function pauseUncommittedRenders(root: FiberRoot): void {
     return;
   }
   const interruptedRoot = workInProgressRoot;
+  if (
+    interruptedRoot !== null &&
+    workInProgress !== null &&
+    workInProgressSuspendedReason !== NotSuspended &&
+    workInProgressSuspendedReason !== SuspendedOnError &&
+    workInProgressSuspendedReason !== SuspendedOnHydration
+  ) {
+    // The unit of work is waiting on data and never threw to its boundary.
+    // Save what it rendered so the next attempt reuses its promises.
+    saveSuspendedUnitOfWork(workInProgress, workInProgressRootRenderLanes);
+  }
   if (interruptedRoot !== null && workInProgress !== null) {
     const interrupted = getPausableRender(
       interruptedRoot,

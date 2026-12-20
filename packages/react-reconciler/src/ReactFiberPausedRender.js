@@ -430,6 +430,16 @@ export function markThrew(
   }
 }
 
+// Called when a render restarts while a unit of work waits on data in place.
+export function saveSuspendedUnitOfWork(
+  workInProgress: Fiber,
+  renderLanes: Lanes,
+): void {
+  if (enableResumingInterruptedRenders && enableSuspendedMemoReuse) {
+    saveSuspendedHooks(getAttempt(), workInProgress, renderLanes);
+  }
+}
+
 // Called for each node that is unwound without having captured something.
 export function markUnwound(
   workInProgress: Fiber,
@@ -1268,6 +1278,10 @@ type PausedHooks = {
   // children share an index, so others of a different type follow in a list.
   children: Map<string | number, PausedHooks> | null,
   other: PausedHooks | null,
+  // Snapshots this one replaced that were rendered for other update lanes or
+  // props, since a memo cache is only reused by a render that matches it.
+  replaced: PausedHooks | null,
+  renderedProps: any,
 };
 
 function canHaveHooks(fiber: Fiber): boolean {
@@ -1297,6 +1311,8 @@ function snapshot(fiber: Fiber, renderLanes: Lanes): PausedHooks {
     type: fiber.elementType ?? fiber.tag,
     children: null,
     other: null,
+    replaced: null,
+    renderedProps: fiber.pendingProps,
   };
 }
 
@@ -1367,7 +1383,15 @@ function saveSuspendedHooks(
       saved = previous;
     } else {
       saved = snapshot(f, renderLanes);
-      if (previous !== null) saved.children = previous.children;
+      if (previous !== null) {
+        saved.children = previous.children;
+        if (previous.pass !== lastRenderId && previous.type === saved.type) {
+          keepReplacedMemos(saved.hooks, previous.hooks);
+          if (saved.memoCache !== null) {
+            keepReplacedSnapshots(saved, previous);
+          }
+        }
+      }
     }
     if (child !== null && child.alternate === null && below !== null) {
       let children = saved.children;
@@ -1400,6 +1424,58 @@ function saveSuspendedHooks(
     below = saved;
     child = f;
   }
+}
+
+// An urgent update or a retry of the committed props and a newer Transition
+// can both render a fiber that is waiting behind a fallback, and each replaces
+// the other's snapshot. Keep the replaced memo value as the earlier entry readMemo
+// checks, so each render still finds a value whose deps match its own.
+function keepReplacedMemos(hook: Hook | null, replaced: Hook | null): void {
+  while (hook !== null && replaced !== null) {
+    if (
+      hook.queue === null &&
+      replaced.queue === null &&
+      hook.baseState === null &&
+      isMemoEntry(hook.memoizedState) &&
+      isMemoEntry(replaced.memoizedState) &&
+      hook.memoizedState !== replaced.memoizedState
+    ) {
+      hook.baseState = replaced.memoizedState;
+    }
+    hook = hook.next;
+    replaced = replaced.next;
+  }
+}
+
+// Keep one snapshot per set of update lanes and props, newest first, so a
+// render for any of them can still find the memo cache it rendered with.
+const MAX_REPLACED = 3;
+function keepReplacedSnapshots(
+  saved: PausedHooks,
+  previous: PausedHooks,
+): void {
+  let last = saved;
+  let count = 0;
+  for (
+    let other: PausedHooks | null = previous;
+    other !== null && count < MAX_REPLACED;
+    other = other.replaced
+  ) {
+    if (
+      other.memoCache !== null &&
+      (other.updateLanes !== saved.updateLanes ||
+        !shallowEqual(other.renderedProps, saved.renderedProps))
+    ) {
+      last.replaced = other;
+      last = other;
+      count++;
+    }
+  }
+  last.replaced = null;
+}
+
+function isMemoEntry(state: mixed): boolean {
+  return Array.isArray(state) && state.length === 2 && Array.isArray(state[1]);
 }
 
 // New mounts, including a boundary's primary children, may have been
