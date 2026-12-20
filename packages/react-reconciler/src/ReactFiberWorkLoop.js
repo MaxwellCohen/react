@@ -3593,7 +3593,11 @@ function throwAndUnwindWorkLoop(
   // Return to the normal work loop. This will unwind the stack, and potentially
   // result in showing a fallback.
   resetSuspendedWorkLoopOnUnwind(unitOfWork);
-  markThrew(unitOfWork, suspendedReason !== SuspendedOnError);
+  markThrew(
+    unitOfWork,
+    suspendedReason !== SuspendedOnError,
+    entangledRenderLanes,
+  );
 
   const returnFiber = unitOfWork.return;
   try {
@@ -3718,7 +3722,7 @@ function panicOnRootError(root: FiberRoot, error: mixed) {
 
 function beginAgain(unitOfWork: Fiber): void {
   const {flags, key, stateNode: instance} = unitOfWork;
-  keepMemoCache(unitOfWork);
+  keepMemoCache(unitOfWork, entangledRenderLanes);
   resetWorkInProgress(unitOfWork, entangledRenderLanes);
   // The parent set these, and may not render again.
   unitOfWork.flags |= flags & PlacementDEV;

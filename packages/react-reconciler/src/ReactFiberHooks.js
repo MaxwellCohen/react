@@ -1066,7 +1066,10 @@ function resumeSuspendedRender(current: Fiber | null, props: any): boolean {
     return false;
   }
   const memoCache = saved.memoCache;
-  if (memoCache !== null && canReuseMemoCache(saved, current, props)) {
+  if (
+    memoCache !== null &&
+    canReuseMemoCache(saved, current, props, renderLanes)
+  ) {
     const updateQueue = createFunctionComponentUpdateQueue();
     const earlier = memoCache.earlier;
     updateQueue.memoCache = enableNoCloningMemoCache
