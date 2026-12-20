@@ -47,6 +47,7 @@ export const enableTransitionTracing: boolean = false;
 export const enableLegacyHidden: boolean = false;
 export const enableSuspenseAvoidThisFallback: boolean = false;
 export const enableNoCloningMemoCache: boolean = false;
+export const enableStore = true;
 export const enablePermanentTree: boolean = false;
 export const enableResumingInterruptedRenders: boolean = false;
 export const alwaysThrottleRetries: boolean = true;

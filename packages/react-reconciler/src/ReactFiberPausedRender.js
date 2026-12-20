@@ -11,7 +11,6 @@ import type {ReactContext, Thenable} from 'shared/ReactTypes';
 import type {Fiber, FiberRoot} from './ReactInternalTypes';
 import type {FunctionComponentUpdateQueue} from './ReactFiberHooks';
 import type {Lane, Lanes} from './ReactFiberLane';
-import type {RetryQueue} from './ReactFiberSuspenseComponent';
 
 import {
   enablePermanentTree,
@@ -88,6 +87,7 @@ import {
   SuspenseComponent,
   SuspenseListComponent,
 } from './ReactWorkTags';
+import {getRetryWakeables} from './ReactFiberSuspenseComponent';
 
 // When an update interrupts a render, the unfinished tree is kept, and the
 // render continues from it later. There can be any number of paused trees.
@@ -960,12 +960,12 @@ function isShowingFallback(fiber: Fiber): boolean {
 
 // Whether nothing that a boundary waits for has arrived since it suspended.
 function isWaiting(boundary: Fiber): boolean {
-  const retryQueue: RetryQueue | null = boundary.updateQueue as any;
-  if (retryQueue === null) {
+  const wakeables = getRetryWakeables(boundary.updateQueue as any);
+  if (wakeables === null) {
     return false;
   }
   let result = true;
-  retryQueue.forEach(wakeable => {
+  wakeables.forEach(wakeable => {
     if ((wakeable as any as Thenable<mixed>).status !== 'pending') {
       result = false;
     }
