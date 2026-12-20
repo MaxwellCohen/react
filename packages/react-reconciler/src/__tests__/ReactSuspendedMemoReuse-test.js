@@ -2422,6 +2422,38 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse && enableStore
+  it('keeps a child memo when a skipped store write moves to another lane', async () => {
+    const id = React.unstable_createStore('A');
+    const theme = React.unstable_createStore(0);
+    function Reader() {
+      const t = use(theme);
+      const text = use(id);
+      return <Child text={text} t={t} />;
+    }
+    function Child({text, t}) {
+      const promise = useMemo(() => getAsyncText(text), [text]);
+      return <Text text={use(promise) + t} />;
+    }
+    const root = ReactNoop.createRoot();
+    await act(() => root.render(boundary(<Reader />)));
+    assertLog(['Async text requested [A]', 'Loading...']);
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A0']);
+
+    await act(() => id.set('B'));
+    assertLog(['Async text requested [B]', 'Loading...']);
+    expect(root).toMatchRenderedOutput('A0');
+
+    await act(() => theme.set(1));
+    assertLog(['Loading...', 'A1', 'Loading...']);
+    expect(root).toMatchRenderedOutput('A1');
+
+    await act(() => resolveTextRequests('B'));
+    assertLog(['B1']);
+    expect(root).toMatchRenderedOutput('B1');
+  });
+
+  // @gate enableSuspendedMemoReuse && enableStore
   it('compiled: keeps the cache of a suspended store update when an unrelated store changes', async () => {
     const id = React.unstable_createStore('A');
     const theme = React.unstable_createStore(0);
@@ -2519,7 +2551,7 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse
-  it('keeps a bounded number of attempts on a fiber that suspends many times', async () => {
+  it('releases the suspended hooks after each of many transitions', async () => {
     let setId;
     function App() {
       const [id, _setId] = useState(0);
@@ -2532,36 +2564,24 @@ describe('ReactSuspendedMemoReuse', () => {
     assertLog(['Async text requested [0]', 'Loading...']);
     await act(() => resolveTextRequests('0'));
     assertLog(['0']);
+    const {
+      peekLaneStorage,
+      pickArbitraryLaneIndex,
+    } = require('../ReactFiberLane');
+    const fiberRoot = root._fiberRoot;
+    let app = fiberRoot.current;
+    while (app.type !== App) app = app.child;
     for (let i = 1; i <= 20; i++) {
-      // Each Transition suspends in a lane that is released once it commits.
       await act(() => startTransition(() => setId(i)));
       assertLog([`Async text requested [${i}]`, 'Loading...']);
+      const index = pickArbitraryLaneIndex(fiberRoot.pendingLanes);
+      expect(
+        peekLaneStorage(index).get(fiberRoot.current).hooks.get(app).hooks,
+      ).not.toBeNull();
       await act(() => resolveTextRequests(String(i)));
       assertLog([String(i)]);
+      expect(peekLaneStorage(index)).toBeNull();
+      expect(fiberRoot.pausedRenders).toBeNull();
     }
-    const {getAttemptOf} = require('../ReactFiberSuspendedRender');
-    const getLength = fiber => {
-      let length = 0;
-      for (
-        let a = getAttemptOf(fiber);
-        a != null && a.next !== undefined;
-        a = a.next
-      ) {
-        length++;
-      }
-      return length;
-    };
-    let fiber = root._fiberRoot.current;
-    let longest = 0;
-    while (fiber !== null) {
-      longest = Math.max(
-        longest,
-        getLength(fiber),
-        fiber.alternate !== null ? getLength(fiber.alternate) : 0,
-      );
-      fiber = fiber.child;
-    }
-    expect(longest).toBeGreaterThan(0);
-    expect(longest).toBeLessThanOrEqual(4);
   });
 });

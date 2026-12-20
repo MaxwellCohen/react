@@ -12,6 +12,7 @@ import {
   entangleStoreUpdates,
   prepareStoreHydration,
   finishStoreLanes,
+  finishStoreCommit,
 } from './ReactFiberStore';
 import {REACT_STRICT_MODE_TYPE} from 'shared/ReactSymbols';
 
@@ -4495,6 +4496,8 @@ function flushMutationEffects(): void {
       ReactSharedInternals.T = prevTransition;
     }
   }
+
+  if (enableStore) finishStoreCommit();
 
   // The work-in-progress tree is now the current tree. This must come after
   // the mutation phase, so that the previous tree is still current during

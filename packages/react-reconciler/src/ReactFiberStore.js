@@ -8,7 +8,7 @@
  */
 
 import type {ReactStore} from 'shared/ReactTypes';
-import type {Fiber, FiberRoot} from './ReactInternalTypes';
+import type {Fiber, FiberRoot, LaneStorage} from './ReactInternalTypes';
 import type {Lane, Lanes} from './ReactFiberLane';
 import {
   enableStore,
@@ -50,7 +50,7 @@ import {enqueueConcurrentStoreUpdate} from './ReactFiberConcurrentUpdates';
 import {markStateUpdateScheduled} from './ReactFiberDevToolsHook';
 import {DehydratedFragment} from './ReactWorkTags';
 import {scheduleContextWorkOnParentPath} from './ReactFiberNewContext';
-import {carrySuspendedRenders} from './ReactFiberSuspendedRender';
+import {carrySuspendedHooks} from './ReactFiberPausedRender';
 import {getPermanentFiber} from './ReactFiberPermanentFiber';
 
 type Store = ReactStore<any>;
@@ -303,6 +303,17 @@ export function entangleStoreUpdates(root: FiberRoot): void {
   }
 }
 
+// Keep the old storage through the mutation phase in case a reader skipped
+// a pending write. Only the commit knows which writes need to move.
+const releasedWrites: Array<{
+  values: WeakMap<Store, PendingStoreUpdate>,
+  storage: LaneStorage,
+}> = [];
+
+export function finishStoreCommit(): void {
+  releasedWrites.length = 0;
+}
+
 // Runs before markRootFinished releases this root's lane storage. Another
 // root can still be using the same bit and must keep its own subscriptions.
 export function finishStoreLanes(root: FiberRoot, remaining: Lanes): void {
@@ -314,6 +325,13 @@ export function finishStoreLanes(root: FiberRoot, remaining: Lanes): void {
     }
     state.pending.forEach((entry, lane) => {
       if ((lane & remaining) === NoLanes) {
+        if (enableSuspendedMemoReuse) {
+          const storage = peekLaneStorage(pickArbitraryLaneIndex(lane));
+          const values = entry.values;
+          if (storage !== null && values !== null) {
+            releasedWrites.push({values, storage});
+          }
+        }
         state.pending.delete(lane);
         entry.owner = null;
         entry.values = null;
@@ -556,8 +574,10 @@ export function commitStoreReads(
         enqueueConcurrentStoreUpdate(root, finished, lane);
         scheduleUpdateOnFiber(root, finished, lane);
         if (enableSuspendedMemoReuse) {
-          // The skipped write may have suspended in a lane that is gone.
-          carrySuspendedRenders(finished, lane);
+          for (let j = 0; j < releasedWrites.length; j++) {
+            const {values, storage} = releasedWrites[j];
+            if (values.has(store)) carrySuspendedHooks(storage, root, lane);
+          }
         }
       }
     }

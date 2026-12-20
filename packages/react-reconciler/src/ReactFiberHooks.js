@@ -81,10 +81,6 @@ import {
 import {readContext, checkIfContextChanged} from './ReactFiberNewContext';
 import {HostComponent} from './ReactWorkTags';
 import {
-  findSuspendedRender,
-  canReuseMemoCache,
-} from './ReactFiberSuspendedRender';
-import {
   LayoutStatic as LayoutStaticEffect,
   Passive as PassiveEffect,
   PassiveStatic as PassiveStaticEffect,
@@ -143,6 +139,8 @@ import {getPermanentFiber, isSameNode} from './ReactFiberPermanentFiber';
 import {
   markDidReadStore,
   getKeptMemoCache,
+  findSuspendedRender,
+  canReuseMemoCache,
   discardKeptMemoCache,
 } from './ReactFiberPausedRender';
 import {now} from './Scheduler';
