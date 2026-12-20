@@ -33,18 +33,6 @@ export function getPermanentFiber(fiber: Fiber): Fiber {
   return fiber;
 }
 
-// Paused subtrees and suspended hooks must agree on a mounting child's
-// identity. Keep optimistic keys separate from unkeyed children, as in
-// mapRemainingChildren.
-export function getKeyOrIndex(child: Fiber): string | number {
-  const key = child.key;
-  return key === null
-    ? child.index
-    : typeof key === 'string'
-      ? key
-      : -child.index - 1;
-}
-
 export function isSameNode(a: Fiber, b: Fiber): boolean {
   return (
     a === b || a.alternate === b || (enablePermanentTree && b.alternate === a)
