@@ -14,10 +14,13 @@ import type {Lane, Lanes} from './ReactFiberLane';
 
 import {
   enablePermanentTree,
+  enableSuspendedMemoReuse,
+  enableStore,
   enableProfilerTimer,
   enableResumingInterruptedRenders,
 } from 'shared/ReactFeatureFlags';
 
+import {saveSuspendedRenders} from './ReactFiberSuspendedRender';
 import is from 'shared/objectIs';
 import shallowEqual from 'shared/shallowEqual';
 
@@ -32,6 +35,7 @@ import {
   PermanentFiberId,
   getFirstChildInFinishedTree,
   getPermanentFiber,
+  getKeyOrIndex,
   getSiblingInFinishedTree,
   hasPartialChildren,
 } from './ReactFiberPermanentFiber';
@@ -391,6 +395,10 @@ export function markThrew(workInProgress: Fiber, didSuspend: boolean): void {
     currentAttempt.notStarted.add(workInProgress);
     if (!didSuspend) {
       currentAttempt.mustStartOver = true;
+    } else if (enableSuspendedMemoReuse) {
+      // currentRenderId stays the same when resuming. lastRenderId counts
+      // each pass, so siblings only share the walk within this pass.
+      saveSuspendedRenders(workInProgress, lastRenderId);
     }
   }
 }
@@ -705,6 +713,13 @@ export function markDehydratedBoundary(workInProgress: Fiber): void {
   }
 }
 
+// The cache in a render lane may shadow a different entry held by the
+// boundary. A retry after a fallback must consult the boundary's cache.
+const laneStorageReaders: WeakSet<Fiber> = new WeakSet();
+export function markReadFromLaneStorage(fiber: Fiber): void {
+  laneStorageReaders.add(fiber);
+}
+
 // Called when a component reads from an external store.
 export function markDidReadStore(): void {
   if (enableResumingInterruptedRenders) {
@@ -732,10 +747,7 @@ function markOutdatedReadsInTree(
   const nodes = [tree];
   while (nodes.length > 0) {
     const node: Fiber = nodes.pop() as any;
-    if (
-      readsChangedContext(node, changedContexts) ||
-      ((node.flags & StoreConsistency) !== NoFlags && readsChangedStore(node))
-    ) {
+    if (readsChangedContext(node, changedContexts) || readsChangedStore(node)) {
       markChanged(root, node);
     }
     if (includeShared) {
@@ -776,6 +788,16 @@ function readsChangedStore(fiber: Fiber): boolean {
     case SimpleMemoComponent: {
       const updateQueue: FunctionComponentUpdateQueue | null =
         fiber.updateQueue as any;
+      // A store read depends on the lanes and any overlapping writes, even
+      // if the latest value is unchanged. Recheck it in the resumed render.
+      if (
+        enableStore &&
+        updateQueue !== null &&
+        updateQueue.storeReads != null
+      ) {
+        return true;
+      }
+      if ((fiber.flags & StoreConsistency) === NoFlags) return false;
       const checks = updateQueue !== null ? updateQueue.stores : null;
       if (checks !== null) {
         for (let i = 0; i < checks.length; i++) {
@@ -793,10 +815,6 @@ function readsChangedStore(fiber: Fiber): boolean {
     }
   }
   return false;
-}
-
-function getKeyOrIndex(child: Fiber): string | number {
-  return typeof child.key === 'string' ? child.key : child.index;
 }
 
 // Called before a kept node begins again. If it's going to be another fiber,
@@ -1011,8 +1029,9 @@ function continueBehindFallback(boundary: Fiber, parent: Fiber): void {
     }
     if (
       kept.notStarted.has(node) ||
+      laneStorageReaders.has(node) ||
       hasDifferentContext(node) ||
-      ((node.flags & StoreConsistency) !== NoFlags && readsChangedStore(node))
+      readsChangedStore(node)
     ) {
       notStarted.add(node);
       let above = node.return;
@@ -1211,6 +1230,12 @@ export function keepMemoCache(workInProgress: Fiber): void {
     (current === null || current.updateQueue !== updateQueue)
   ) {
     resumedRender.memoCaches.set(workInProgress, updateQueue.memoCache.data);
+  }
+}
+
+export function discardKeptMemoCache(workInProgress: Fiber): void {
+  if (resumedRender !== null) {
+    resumedRender.memoCaches.delete(workInProgress);
   }
 }
 

@@ -1103,6 +1103,9 @@ describe('ReactClientCache', () => {
     const second = createGate();
     const reads = {hidden: false, second: false, first: false};
     function MaybeValue({label}) {
+      // The first reader must itself retry to observe the change to reads.
+      // A completed sibling can be reused without running again.
+      if (label === 'first') use(first.promise);
       return reads[label] ? <Value id="K" label={label} /> : null;
     }
     function App({mode}) {
@@ -1110,7 +1113,6 @@ describe('ReactClientCache', () => {
         <>
           <Suspense fallback="(1)">
             <MaybeValue label="first" />
-            <Gate promise={first.promise} />
           </Suspense>
           <Activity mode={mode}>
             <MaybeValue label="hidden" />

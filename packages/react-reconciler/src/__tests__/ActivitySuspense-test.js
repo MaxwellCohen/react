@@ -1031,12 +1031,8 @@ describe('Activity Suspense', () => {
         setMode('visible');
       });
     });
-    assertLog(
-      gate(flags => flags.enableResumingInterruptedRenders)
-        ? // It continues with both, so what suspended is tried once more.
-          ['Suspend! [Outer1]', 'Suspend! [Outer1]', 'Child[AB]']
-        : ['Suspend! [Outer1]', 'Child[AB]'],
-    );
+    // Both lanes are already rendering, so yielding doesn't restart Outer.
+    assertLog(['Suspend! [Outer1]', 'Child[AB]']);
     expect(root).toMatchRenderedOutput(
       <>
         Outer0

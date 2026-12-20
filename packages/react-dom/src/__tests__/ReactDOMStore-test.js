@@ -251,7 +251,12 @@ describe('ReactDOMStore', () => {
       // Dispatched after A rendered and before the tree commits.
       store.set(2);
     });
-    assertLog(['B: 1', 'A: 2', 'B: 2']);
+    // Resuming can include the new write before B reads the old value.
+    assertLog(
+      gate(flags => flags.enableResumingInterruptedRenders)
+        ? ['A: 2', 'B: 2']
+        : ['B: 1', 'A: 2', 'B: 2'],
+    );
     expect(container.textContent).toBe('A: 2B: 2');
   });
 

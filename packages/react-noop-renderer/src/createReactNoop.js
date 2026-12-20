@@ -1327,6 +1327,7 @@ function createReactNoop(
       }
       return {
         _Scheduler: Scheduler,
+        _fiberRoot: fiberRoot,
         render(children: ReactNodeList) {
           NoopRenderer.updateContainer(children, fiberRoot, null, null);
         },
