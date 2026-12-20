@@ -28,11 +28,6 @@ import {
   enableResumingInterruptedRenders,
 } from 'shared/ReactFeatureFlags';
 
-import {getEntangledRenderLanes} from './ReactFiberWorkLoop';
-import {
-  getHeldLaneStorageInRender,
-  getLaneStorageOfPosition,
-} from './ReactFiberLaneStorage';
 import is from 'shared/objectIs';
 import shallowEqual from 'shared/shallowEqual';
 
@@ -108,6 +103,10 @@ import {
   SuspenseComponent,
   SuspenseListComponent,
 } from './ReactWorkTags';
+import {
+  getHeldLaneStorageInRender,
+  getLaneStorageOfPosition,
+} from './ReactFiberLaneStorage';
 
 // When an update interrupts a render, the unfinished tree is kept, and the
 // render continues from it later. There can be any number of paused trees.
@@ -409,14 +408,18 @@ function isTransitionAwareForm(fiber: Fiber): boolean {
 
 // Called when a node throws. It has to begin again to find out whether it still
 // does.
-export function markThrew(workInProgress: Fiber, didSuspend: boolean): void {
+export function markThrew(
+  workInProgress: Fiber,
+  didSuspend: boolean,
+  renderLanes: Lanes,
+): void {
   if (enableResumingInterruptedRenders) {
     const currentAttempt = getAttempt();
     currentAttempt.notStarted.add(workInProgress);
     if (!didSuspend) {
       currentAttempt.mustStartOver = true;
     } else if (enableSuspendedMemoReuse) {
-      saveSuspendedHooks(currentAttempt, workInProgress);
+      saveSuspendedHooks(currentAttempt, workInProgress, renderLanes);
     }
   }
 }
@@ -1249,7 +1252,11 @@ type PausedHooks = {
   flags: Flags,
   hookTypes: ?Array<HookType>,
   pass: number,
-  children: Map<string | number, Map<mixed, PausedHooks>> | null,
+  type: mixed,
+  // Snapshots of children by key or index. A boundary's primary and fallback
+  // children share an index, so others of a different type follow in a list.
+  children: Map<string | number, PausedHooks> | null,
+  other: PausedHooks | null,
 };
 
 function canHaveHooks(fiber: Fiber): boolean {
@@ -1260,7 +1267,7 @@ function canHaveHooks(fiber: Fiber): boolean {
   );
 }
 
-function snapshot(fiber: Fiber): PausedHooks {
+function snapshot(fiber: Fiber, renderLanes: Lanes): PausedHooks {
   const isFunction = canHaveHooks(fiber);
   const queue: FunctionComponentUpdateQueue | null = isFunction
     ? (fiber.updateQueue as any)
@@ -1270,19 +1277,21 @@ function snapshot(fiber: Fiber): PausedHooks {
   return {
     hooks: isFunction ? fiber.memoizedState : null,
     memoCache: queue === null ? null : queue.memoCache,
-    updateLanes: getUpdateLanes(),
+    updateLanes: getUpdateLanes(renderLanes),
     pendingProps: current === null ? null : fiber.pendingProps,
     committedProps: current === null ? null : current.memoizedProps,
     flags: fiber.flags & (StaticMask | MountLayoutDev | MountPassiveDev),
     hookTypes: __DEV__ ? fiber._debugHookTypes : null,
     pass: lastRenderId,
+    type: fiber.elementType ?? fiber.tag,
     children: null,
+    other: null,
   };
 }
 
 // Completed work stays on the paused tree. For components that need to
 // restart, preserve the hooks before beginAgain resets the temporary fiber.
-export function keepMemoCache(fiber: Fiber): void {
+export function keepMemoCache(fiber: Fiber, renderLanes: Lanes): void {
   if (
     resumedRender !== null &&
     canHaveHooks(fiber) &&
@@ -1290,7 +1299,7 @@ export function keepMemoCache(fiber: Fiber): void {
     (fiber.alternate === null ||
       fiber.updateQueue !== fiber.alternate.updateQueue)
   ) {
-    const saved = snapshot(fiber);
+    const saved = snapshot(fiber, renderLanes);
     if (saved.memoCache !== null) resumedRender.hooks.set(fiber, saved);
   }
 }
@@ -1316,7 +1325,11 @@ export function carrySuspendedHooks(
 // in its lane storage so that a retry can still reach them. A parent can
 // create a promise that a child reads, so save the path up to the first
 // ancestor already visited in this render.
-function saveSuspendedHooks(render: PausedRender, source: Fiber): void {
+function saveSuspendedHooks(
+  render: PausedRender,
+  source: Fiber,
+  renderLanes: Lanes,
+): void {
   const storages = getLaneStorageOfPosition();
   if (storages === null || currentRoot === null) return;
   const key = getPermanentFiber(currentRoot.current);
@@ -1324,26 +1337,33 @@ function saveSuspendedHooks(render: PausedRender, source: Fiber): void {
   let below: PausedHooks | null = null;
   for (let f: Fiber | null = source; f !== null; f = f.return) {
     const permanent = getPermanentFiber(f);
-    const previous = findSnapshot(storages, key, permanent);
+    // A sibling that suspended earlier in this pass already saved the path.
+    const inPass = render.hooks.get(permanent);
+    const previous =
+      inPass != null && inPass.pass === lastRenderId
+        ? inPass
+        : findSnapshot(storages, key, permanent);
     const seen =
       previous !== null && previous.pass === lastRenderId && f !== source;
     let saved;
     if (seen && previous !== null) {
       saved = previous;
     } else {
-      saved = snapshot(f);
+      saved = snapshot(f, renderLanes);
       if (previous !== null) saved.children = previous.children;
     }
     if (child !== null && child.alternate === null && below !== null) {
-      // A boundary's primary and fallback children share an index.
       if (saved.children === null) saved.children = new Map();
       const position = getKeyOrIndex(child);
-      let children = saved.children.get(position);
-      if (children === undefined) {
-        children = new Map();
-        saved.children.set(position, children);
+      let last = below;
+      for (let n = saved.children.get(position); n != null; n = n.other) {
+        if (n.type !== below.type) {
+          last.other = n;
+          last = n;
+        }
       }
-      children.set(child.elementType ?? child.tag, below);
+      last.other = null;
+      saved.children.set(position, below);
     }
     render.hooks.set(permanent, saved);
     for (let s = storages; s !== null; s = s.next) {
@@ -1374,14 +1394,13 @@ function lookup(storage: HookSnapshots, fiber: Fiber): PausedHooks | null {
   }
   for (let i = path.length - 1; i >= 0; i--) {
     const child = path[i];
-    const children =
+    const type = child.elementType ?? child.tag;
+    let n =
       saved != null && saved.children !== null
         ? saved.children.get(getKeyOrIndex(child))
         : undefined;
-    saved =
-      children === undefined
-        ? null
-        : (children.get(child.elementType ?? child.tag) ?? null);
+    while (n != null && n.type !== type) n = n.other;
+    saved = n ?? null;
     storage.set(child, saved);
   }
   return saved ?? null;
@@ -1435,19 +1454,20 @@ export function getKeptMemoCache(fiber: Fiber): Array<Array<any>> | void {
     : undefined;
 }
 
-function getUpdateLanes(): Lanes {
-  return removeLanes(getEntangledRenderLanes(), RetryLanes | OffscreenLane);
+function getUpdateLanes(renderLanes: Lanes): Lanes {
+  return removeLanes(renderLanes, RetryLanes | OffscreenLane);
 }
 
 export function canReuseMemoCache(
   saved: PausedHooks,
   current: Fiber | null,
   props: any,
+  renderLanes: Lanes,
 ): boolean {
   if (current === null) return true;
   const committed = saved.committedProps;
   if (committed === null) return false;
-  const updateLanes = getUpdateLanes();
+  const updateLanes = getUpdateLanes(renderLanes);
   if (saved.updateLanes !== updateLanes) return false;
   const pending = saved.pendingProps;
   if (pending !== props && pending !== committed) {
