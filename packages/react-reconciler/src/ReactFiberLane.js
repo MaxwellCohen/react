@@ -247,6 +247,7 @@ export function getNextLanes(
   root: FiberRoot,
   wipLanes: Lanes,
   rootHasPendingCommit: boolean,
+  wipEntangledLanes: Lanes = NoLanes,
 ): Lanes {
   // Early bailout if there's no pending work left.
   const pendingLanes = root.pendingLanes;
@@ -334,7 +335,13 @@ export function getNextLanes(
   }
 
   if (enableResumingInterruptedRenders) {
-    const newerLanes = getNewerTransitionLanes(root, wipLanes);
+    // An entangled lane that's already rendering isn't a new update. Adding
+    // it to wipLanes would restart the render on its first yield, possibly
+    // before a suspended component has even unwound.
+    const newerLanes = removeLanes(
+      getNewerTransitionLanes(root, wipLanes),
+      wipEntangledLanes,
+    );
     if (
       newerLanes !== NoLanes &&
       getHighestPriorityLane(nextLanes) >= getHighestPriorityLane(wipLanes)

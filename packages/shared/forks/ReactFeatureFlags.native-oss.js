@@ -40,6 +40,7 @@ export const enableLegacyHidden: boolean = false;
 export const enableNoCloningMemoCache: boolean = false;
 export const enablePermanentTree: boolean = false;
 export const enableResumingInterruptedRenders: boolean = false;
+export const enableSuspendedMemoReuse: boolean = false;
 export const enableObjectFiber: boolean = false;
 export const enableReactTestRendererWarning: boolean = false;
 export const enableRetryLaneExpiration: boolean = false;

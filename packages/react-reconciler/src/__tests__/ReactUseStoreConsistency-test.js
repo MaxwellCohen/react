@@ -1834,6 +1834,11 @@ if (gate(flags => flags.source)) {
     const pending = new Promise(r => {
       resolve = r;
     });
+    // A direct host update can finish in App's unit of work. Keep a child
+    // component so waitFor can yield before the first write commits.
+    function Value({value}) {
+      return <span prop={value} />;
+    }
     function App() {
       const value = React.use(store);
       const [blocked, setBlocked] = React.useState(false);
@@ -1843,13 +1848,14 @@ if (gate(flags => flags.source)) {
       React.useLayoutEffect(() => {
         commits.push([value, blocked]);
       });
-      return <span prop={value} />;
+      return <Value value={value} />;
     }
 
     await act(() => root.render(<App />));
     await act(async () => {
       React.startTransition(() => store.set(1));
       await waitFor([1]);
+      expect(commits).toEqual([[0, false]]);
       React.startTransition(() => {
         store.set(1);
         block(true);

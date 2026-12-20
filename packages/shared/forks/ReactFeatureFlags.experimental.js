@@ -10,6 +10,8 @@
 import typeof * as FeatureFlagsType from 'shared/ReactFeatureFlags';
 import typeof * as ExportsType from './ReactFeatureFlags.experimental';
 
+import {disableClientCache} from 'ReactFeatureFlagsDynamic';
+
 // Rollup bundles the host module when present, otherwise it inlines the defaults.
 export {
   disableClientCache,
@@ -48,8 +50,10 @@ export const enableLegacyHidden: boolean = false;
 export const enableSuspenseAvoidThisFallback: boolean = false;
 export const enableNoCloningMemoCache: boolean = false;
 export const enableStore = true;
-export const enablePermanentTree: boolean = false;
-export const enableResumingInterruptedRenders: boolean = false;
+export const enablePermanentTree: boolean = true;
+export const enableResumingInterruptedRenders: boolean = true;
+export const enableSuspendedMemoReuse: boolean =
+  enableResumingInterruptedRenders && !disableClientCache;
 export const alwaysThrottleRetries: boolean = true;
 export const passChildrenWhenCloningPersistedNodes: boolean = false;
 export const enableRetryLaneExpiration: boolean = false;

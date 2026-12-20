@@ -10,7 +10,11 @@
 import type {ReactStore} from 'shared/ReactTypes';
 import type {Fiber, FiberRoot} from './ReactInternalTypes';
 import type {Lane, Lanes} from './ReactFiberLane';
-import {enableStore, enableSchedulingProfiler} from 'shared/ReactFeatureFlags';
+import {
+  enableStore,
+  enableSchedulingProfiler,
+  enableSuspendedMemoReuse,
+} from 'shared/ReactFeatureFlags';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
 import is from 'shared/objectIs';
 import {
@@ -46,6 +50,8 @@ import {enqueueConcurrentStoreUpdate} from './ReactFiberConcurrentUpdates';
 import {markStateUpdateScheduled} from './ReactFiberDevToolsHook';
 import {DehydratedFragment} from './ReactWorkTags';
 import {scheduleContextWorkOnParentPath} from './ReactFiberNewContext';
+import {carrySuspendedRenders} from './ReactFiberSuspendedRender';
+import {getPermanentFiber} from './ReactFiberPermanentFiber';
 
 type Store = ReactStore<any>;
 type PendingStoreUpdate = {committed: any, lanes: Lanes};
@@ -489,7 +495,7 @@ function subscribe(
   prev: Reads | null,
 ): void {
   if (!includesStore(prev, store)) {
-    getSubscription(store, root).readers.add(fiber);
+    getSubscription(store, root).readers.add(getPermanentFiber(fiber));
   }
 }
 
@@ -549,6 +555,10 @@ export function commitStoreReads(
         addPendingWrite(getRootStores(root), store, value, lane);
         enqueueConcurrentStoreUpdate(root, finished, lane);
         scheduleUpdateOnFiber(root, finished, lane);
+        if (enableSuspendedMemoReuse) {
+          // The skipped write may have suspended in a lane that is gone.
+          carrySuspendedRenders(finished, lane);
+        }
       }
     }
   }

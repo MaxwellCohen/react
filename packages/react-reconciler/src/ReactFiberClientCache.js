@@ -19,7 +19,11 @@ import type {Lanes} from './ReactFiberLane';
 import type {HeldLaneStorage} from './ReactFiberLaneStorage';
 import type {CacheNode, CacheRoot} from 'shared/ReactCacheNode';
 
-import {disableClientCache} from 'shared/ReactFeatureFlags';
+import {
+  disableClientCache,
+  enableResumingInterruptedRenders,
+} from 'shared/ReactFeatureFlags';
+import {markClientCacheRead} from './ReactFiberWorkLoop';
 import {canUseDOM} from 'shared/ExecutionEnvironment';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
 import {
@@ -178,14 +182,16 @@ function callCached(
   return value;
 }
 
-export const callClientCache: CacheCall = (fn, args) =>
-  callCached(
+export const callClientCache: CacheCall = (fn, args) => {
+  if (enableResumingInterruptedRenders) markClientCacheRead();
+  return callCached(
     getOwnLanesInRender(),
     getHeldLaneStorageInRender(),
     fn,
     args,
     null,
   );
+};
 
 // Only register a fallback in the browser. Importing a client renderer on
 // the server must not install a cache shared by unrelated requests.

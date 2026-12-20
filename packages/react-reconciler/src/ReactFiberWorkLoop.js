@@ -453,6 +453,7 @@ import {
   releasePausedRendersOnCommit,
   startRender,
   keepMemoCache,
+  markReadFromLaneStorage,
 } from './ReactFiberPausedRender';
 
 const PossiblyWeakMap = typeof WeakMap === 'function' ? WeakMap : Map;
@@ -826,6 +827,10 @@ let rootWithPassiveNestedUpdates: FiberRoot | null = null;
 
 let isRunningInsertionEffect = false;
 
+export function markClientCacheRead(): void {
+  if (workInProgress !== null) markReadFromLaneStorage(workInProgress);
+}
+
 export function getWorkInProgressRoot(): FiberRoot | null {
   return workInProgressRoot;
 }
@@ -894,6 +899,9 @@ export function interruptStoreRender(root: FiberRoot, lanes: Lanes): void {
     (lanes & workInProgressRootEntangledRenderLanes) !== NoLanes &&
     (executionContext & RenderContext) === NoContext
   ) {
+    // A replacement can change a store without changing the lane. This
+    // render must restart even when its lanes would otherwise match.
+    if (enableResumingInterruptedRenders) getAttempt().mustStartOver = true;
     prepareFreshStack(root, NoLanes);
     ensureRootIsScheduled(root);
   }
@@ -901,6 +909,14 @@ export function interruptStoreRender(root: FiberRoot, lanes: Lanes): void {
 
 export function getCommittingRoot(): FiberRoot | null {
   return pendingEffectsRoot;
+}
+
+// A new update may have arrived in a lane already included in the render.
+export function getLanesAlreadyRendering(): Lanes {
+  return removeLanes(
+    workInProgressRootEntangledRenderLanes,
+    workInProgressRootInterleavedUpdatedLanes,
+  );
 }
 
 export function getWorkInProgressRootRenderLanes(): Lanes {
@@ -2523,6 +2539,7 @@ function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
 
   pauseUncommittedRenders(root);
   resetWorkInProgressStack();
+  if (enableStore) entangleStoreUpdates(root);
   const resumed = startRender(
     root,
     lanes,
@@ -2567,7 +2584,6 @@ function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
   // which is currently suspended. We should be able to render the Transition
   // and Sync lane in the same batch, but at Transition priority, because the
   // Sync lane already suspended.
-  if (enableStore) entangleStoreUpdates(root);
   entangledRenderLanes = workInProgressRootEntangledRenderLanes =
     getEntangledLanes(root, lanes);
   if (enableStore) prepareStoreHydration(root, entangledRenderLanes);
