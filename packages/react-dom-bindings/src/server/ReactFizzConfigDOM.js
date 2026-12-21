@@ -1407,23 +1407,52 @@ const attributeAssign = stringToPrecomputedChunk('="');
 const attributeEnd = stringToPrecomputedChunk('"');
 const attributeEmptyString = stringToPrecomputedChunk('=""');
 
+const MAX_ATTRIBUTE_PREFIXES = 128;
+const MAX_ATTRIBUTE_PREFIX_NAME_LENGTH = 64;
+const attributePrefixCache: Map<string, PrecomputedChunk> = new Map();
+
+// Returns the encoded ` name="`, or null if this name should not be cached.
+// Only names are cached, never values.
+function getAttributePrefix(name: string): PrecomputedChunk | null {
+  const cached = attributePrefixCache.get(name);
+  if (cached !== undefined) {
+    return cached;
+  }
+  // Names can be dynamic, so bound the cache. Prefixes must also stay small
+  // enough that the writer copies them instead of transferring their buffer.
+  if (
+    attributePrefixCache.size >= MAX_ATTRIBUTE_PREFIXES ||
+    name.length > MAX_ATTRIBUTE_PREFIX_NAME_LENGTH ||
+    /[\u0080-\uffff]/.test(name)
+  ) {
+    return null;
+  }
+  const prefix = stringToPrecomputedChunk(' ' + name + '="');
+  attributePrefixCache.set(name, prefix);
+  return prefix;
+}
+
 function pushAttributeChunks(
   target: Array<Chunk | PrecomputedChunk>,
   name: string,
   escapedValue: string,
 ): void {
   if (enableFlightHTMLFirst) {
-    // One chunk instead of five: each chunk costs a byte count and a write.
-    target.push(stringToChunk(' ' + name + '="' + escapedValue + '"'));
-  } else {
-    target.push(
-      attributeSeparator,
-      stringToChunk(name),
-      attributeAssign,
-      stringToChunk(escapedValue),
-      attributeEnd,
-    );
+    const prefix = getAttributePrefix(name);
+    if (prefix !== null) {
+      // Three chunks instead of five. Joining them into one string per
+      // attribute measured slower on Node, even against five chunks.
+      target.push(prefix, stringToChunk(escapedValue), attributeEnd);
+      return;
+    }
   }
+  target.push(
+    attributeSeparator,
+    stringToChunk(name),
+    attributeAssign,
+    stringToChunk(escapedValue),
+    attributeEnd,
+  );
 }
 
 function pushBooleanAttribute(
