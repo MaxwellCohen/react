@@ -12,6 +12,7 @@ import type {Writable} from 'stream';
 import {TextEncoder} from 'util';
 import {createHash} from 'crypto';
 import hasOwnProperty from 'shared/hasOwnProperty';
+import {enableFlightHTMLFirst} from 'shared/ReactFeatureFlags';
 
 interface MightBeFlushable {
   flush?: () => void;
@@ -62,6 +63,25 @@ export function beginWriting(destination: Destination) {
 function writeStringChunk(destination: Destination, stringChunk: string) {
   if (stringChunk.length === 0) {
     return;
+  }
+  if (
+    enableFlightHTMLFirst &&
+    stringChunk.length <= 64 &&
+    writtenBytes + stringChunk.length < VIEW_SIZE
+  ) {
+    const view: Uint8Array = currentView as any;
+    let i = 0;
+    for (; i < stringChunk.length; i++) {
+      const code = stringChunk.charCodeAt(i);
+      if (code > 0x7f) {
+        break;
+      }
+      view[writtenBytes + i] = code;
+    }
+    if (i === stringChunk.length) {
+      writtenBytes += i;
+      return;
+    }
   }
   // maximum possible view needed to encode entire string
   if (stringChunk.length * 3 > VIEW_SIZE) {
@@ -130,6 +150,19 @@ function writeViewChunk(
       }
     }
 
+    return;
+  }
+  if (
+    enableFlightHTMLFirst &&
+    chunk.byteLength <= 16 &&
+    writtenBytes + chunk.byteLength < VIEW_SIZE
+  ) {
+    // A typed array set() costs more than a loop for the short tag chunks.
+    const view: Uint8Array = currentView as any;
+    for (let i = 0; i < chunk.byteLength; i++) {
+      view[writtenBytes + i] = chunk[i];
+    }
+    writtenBytes += chunk.byteLength;
     return;
   }
   if (chunk.byteLength > VIEW_SIZE) {
@@ -304,9 +337,19 @@ export function typedArrayToBinaryChunk(
 }
 
 export function byteLengthOfChunk(chunk: Chunk | PrecomputedChunk): number {
-  return typeof chunk === 'string'
-    ? Buffer.byteLength(chunk, 'utf8')
-    : chunk.byteLength;
+  if (typeof chunk !== 'string') {
+    return chunk.byteLength;
+  }
+  if (enableFlightHTMLFirst && chunk.length <= 64) {
+    let i = 0;
+    while (i < chunk.length && chunk.charCodeAt(i) <= 0x7f) {
+      i++;
+    }
+    if (i === chunk.length) {
+      return i;
+    }
+  }
+  return Buffer.byteLength(chunk, 'utf8');
 }
 
 export function byteLengthOfBinaryChunk(chunk: BinaryChunk): number {

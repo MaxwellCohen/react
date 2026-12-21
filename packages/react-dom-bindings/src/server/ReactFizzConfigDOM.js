@@ -38,6 +38,7 @@ import {
   enableViewTransition,
   enableViewTransitionParentEnterExit,
   enableSuspenseThrottleConfig,
+  enableFlightHTMLFirst,
 } from 'shared/ReactFeatureFlags';
 import {
   DEFAULT_SUSPENSE_THROTTLE_MS,
@@ -1231,6 +1232,19 @@ export function pushTextInstance(
   return true;
 }
 
+const startStubMarker = stringToPrecomputedChunk('<!--J');
+const endStubMarker = stringToPrecomputedChunk('-->');
+
+// enableFlightHTMLFirst: names the stub whose DOM follows. The marker is
+// made of letters, digits and a dot, so it needs no escaping.
+export function pushStubMarker(
+  target: Array<Chunk | PrecomputedChunk>,
+  marker: string,
+  renderState: RenderState,
+): void {
+  target.push(startStubMarker, stringToChunk(marker), endStubMarker);
+}
+
 // Called when Fizz is done with a Segment. Currently the only purpose is to conditionally
 // emit a text separator when we don't know for sure it is safe to omit
 export function pushSegmentFinale(
@@ -1394,6 +1408,54 @@ const attributeAssign = stringToPrecomputedChunk('="');
 const attributeEnd = stringToPrecomputedChunk('"');
 const attributeEmptyString = stringToPrecomputedChunk('=""');
 
+const MAX_ATTRIBUTE_PREFIXES = 128;
+const MAX_ATTRIBUTE_PREFIX_NAME_LENGTH = 64;
+const attributePrefixCache: Map<string, PrecomputedChunk> = new Map();
+
+// Returns the encoded ` name="`, or null if this name should not be cached.
+// Only names are cached, never values.
+function getAttributePrefix(name: string): PrecomputedChunk | null {
+  const cached = attributePrefixCache.get(name);
+  if (cached !== undefined) {
+    return cached;
+  }
+  // Names can be dynamic, so bound the cache. Prefixes must also stay small
+  // enough that the writer copies them instead of transferring their buffer.
+  if (
+    attributePrefixCache.size >= MAX_ATTRIBUTE_PREFIXES ||
+    name.length > MAX_ATTRIBUTE_PREFIX_NAME_LENGTH ||
+    /[\u0080-\uffff]/.test(name)
+  ) {
+    return null;
+  }
+  const prefix = stringToPrecomputedChunk(' ' + name + '="');
+  attributePrefixCache.set(name, prefix);
+  return prefix;
+}
+
+function pushAttributeChunks(
+  target: Array<Chunk | PrecomputedChunk>,
+  name: string,
+  escapedValue: string,
+): void {
+  if (enableFlightHTMLFirst) {
+    const prefix = getAttributePrefix(name);
+    if (prefix !== null) {
+      // Three chunks instead of five. Joining them into one string per
+      // attribute measured slower on Node, even against five chunks.
+      target.push(prefix, stringToChunk(escapedValue), attributeEnd);
+      return;
+    }
+  }
+  target.push(
+    attributeSeparator,
+    stringToChunk(name),
+    attributeAssign,
+    stringToChunk(escapedValue),
+    attributeEnd,
+  );
+}
+
 function pushBooleanAttribute(
   target: Array<Chunk | PrecomputedChunk>,
   name: string,
@@ -1414,13 +1476,7 @@ function pushStringAttribute(
     typeof value !== 'symbol' &&
     typeof value !== 'boolean'
   ) {
-    target.push(
-      attributeSeparator,
-      stringToChunk(name),
-      attributeAssign,
-      stringToChunk(escapeTextForBrowser(value)),
-      attributeEnd,
-    );
+    pushAttributeChunks(target, name, escapeTextForBrowser(value));
   }
 }
 
@@ -1634,13 +1690,7 @@ function pushSrcObjectAttribute(
     throw thenable;
   }
   const url = thenable.value;
-  target.push(
-    attributeSeparator,
-    stringToChunk('src'),
-    attributeAssign,
-    stringToChunk(escapeTextForBrowser(url)),
-    attributeEnd,
-  );
+  pushAttributeChunks(target, 'src', escapeTextForBrowser(url));
 }
 
 function pushAttribute(
@@ -1723,13 +1773,7 @@ function pushAttribute(
         checkAttributeStringCoercion(value, name);
       }
       const sanitizedValue = sanitizeURL('' + value);
-      target.push(
-        attributeSeparator,
-        stringToChunk(name),
-        attributeAssign,
-        stringToChunk(escapeTextForBrowser(sanitizedValue)),
-        attributeEnd,
-      );
+      pushAttributeChunks(target, name, escapeTextForBrowser(sanitizedValue));
       return;
     }
     case 'defaultValue':
@@ -1758,12 +1802,10 @@ function pushAttribute(
         checkAttributeStringCoercion(value, name);
       }
       const sanitizedValue = sanitizeURL('' + value);
-      target.push(
-        attributeSeparator,
-        stringToChunk('xlink:href'),
-        attributeAssign,
-        stringToChunk(escapeTextForBrowser(sanitizedValue)),
-        attributeEnd,
+      pushAttributeChunks(
+        target,
+        'xlink:href',
+        escapeTextForBrowser(sanitizedValue),
       );
       return;
     }
@@ -1780,13 +1822,7 @@ function pushAttribute(
       // In React, we let users pass `true` and `false` even though technically
       // these aren't boolean attributes (they are coerced to strings).
       if (typeof value !== 'function' && typeof value !== 'symbol') {
-        target.push(
-          attributeSeparator,
-          stringToChunk(name),
-          attributeAssign,
-          stringToChunk(escapeTextForBrowser(value)),
-          attributeEnd,
-        );
+        pushAttributeChunks(target, name, escapeTextForBrowser(value));
       }
       return;
     }
@@ -1850,13 +1886,7 @@ function pushAttribute(
       } else if (value === false) {
         // Ignored
       } else if (typeof value !== 'function' && typeof value !== 'symbol') {
-        target.push(
-          attributeSeparator,
-          stringToChunk(name),
-          attributeAssign,
-          stringToChunk(escapeTextForBrowser(value)),
-          attributeEnd,
-        );
+        pushAttributeChunks(target, name, escapeTextForBrowser(value));
       }
       return;
     }
@@ -1871,13 +1901,7 @@ function pushAttribute(
         !isNaN(value) &&
         (value as any) >= 1
       ) {
-        target.push(
-          attributeSeparator,
-          stringToChunk(name),
-          attributeAssign,
-          stringToChunk(escapeTextForBrowser(value)),
-          attributeEnd,
-        );
+        pushAttributeChunks(target, name, escapeTextForBrowser(value));
       }
       return;
     }
@@ -1889,13 +1913,7 @@ function pushAttribute(
         typeof value !== 'symbol' &&
         !isNaN(value)
       ) {
-        target.push(
-          attributeSeparator,
-          stringToChunk(name),
-          attributeAssign,
-          stringToChunk(escapeTextForBrowser(value)),
-          attributeEnd,
-        );
+        pushAttributeChunks(target, name, escapeTextForBrowser(value));
       }
       return;
     }
@@ -1951,13 +1969,7 @@ function pushAttribute(
             }
           }
         }
-        target.push(
-          attributeSeparator,
-          stringToChunk(attributeName),
-          attributeAssign,
-          stringToChunk(escapeTextForBrowser(value)),
-          attributeEnd,
-        );
+        pushAttributeChunks(target, attributeName, escapeTextForBrowser(value));
       }
   }
 }
@@ -2121,12 +2133,10 @@ function pushStartObject(
             }
             break;
           }
-          target.push(
-            attributeSeparator,
-            stringToChunk('data'),
-            attributeAssign,
-            stringToChunk(escapeTextForBrowser(sanitizedValue)),
-            attributeEnd,
+          pushAttributeChunks(
+            target,
+            'data',
+            escapeTextForBrowser(sanitizedValue),
           );
           break;
         }
@@ -4141,12 +4151,10 @@ function pushStartCustomElement(
             } else if (typeof propValue === 'object') {
               continue;
             }
-            target.push(
-              attributeSeparator,
-              stringToChunk(attributeName),
-              attributeAssign,
-              stringToChunk(escapeTextForBrowser(propValue)),
-              attributeEnd,
+            pushAttributeChunks(
+              target,
+              attributeName,
+              escapeTextForBrowser(propValue),
             );
           }
           break;
