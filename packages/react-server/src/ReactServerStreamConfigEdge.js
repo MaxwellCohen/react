@@ -7,6 +7,7 @@
  * @flow
  */
 import hasOwnProperty from 'shared/hasOwnProperty';
+import {enableFlightHTMLFirst} from 'shared/ReactFeatureFlags';
 
 export type Destination = ReadableStreamController;
 
@@ -81,6 +82,21 @@ export function writeChunk(
         didWarnAboutMissingArrayBufferDetached = true;
       }
     }
+    return;
+  }
+
+  if (
+    enableFlightHTMLFirst &&
+    chunk.byteLength <= 16 &&
+    writtenBytes + chunk.byteLength < VIEW_SIZE
+  ) {
+    // A typed array set() costs more than a loop for short chunks such as
+    // tag delimiters and attribute ends.
+    const view: Uint8Array = currentView as any;
+    for (let i = 0; i < chunk.byteLength; i++) {
+      view[writtenBytes + i] = chunk[i];
+    }
+    writtenBytes += chunk.byteLength;
     return;
   }
 
