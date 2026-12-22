@@ -64,8 +64,9 @@ function renderFlightFizzNode(
 
   // opts.stub: enableFlightHTMLFirst. SSR reads the render through a tee and
   // the render gets `htmlFirst: <thenable>`, which settles when this HTML
-  // render is done: resolved after Fizz allReady, rejected if Fizz reports an
-  // error or is aborted (React then writes a late row for every stub).
+  // render is done: resolved after Fizz allReady, also when a boundary errored
+  // (React then writes the rows of the stubs in it), and rejected if the shell
+  // errored (React then writes a late row for every stub).
   // opts.tee alone: a tee without stubbing (`htmlFirst: false`).
   const stub = !!(opts && opts.stub);
   const tee = stub || (opts && opts.tee) ? createTee(ssrManifest) : null;
@@ -202,9 +203,11 @@ function renderFlightFizzNode(
         pipe(output);
       }
     },
+    onShellError(e) {
+      settleHTML(e);
+    },
     onError(e) {
       if (e && /^This rendered a large document/.test(e.message)) return; // advisory, not a failure
-      settleHTML(e);
       console.error('Flight+Fizz Node error:', e);
       if (!(opts && opts.recoverErrors)) output.destroy(e);
     },

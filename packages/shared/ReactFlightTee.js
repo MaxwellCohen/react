@@ -113,4 +113,14 @@ export type StubbedRowsEntry = {
   // never produced (children of a closed modal, a client-only wrapper), so the
   // server writes those to the stream after all ("late rows").
   rendered: Set<number>,
+  // The stubs that the reader rendered inside Suspense boundaries. A boundary
+  // that errored has only its fallback in the HTML, so the server writes the
+  // rows of the stubs in it too. Null once the rows are settled.
+  boundaries: null | Array<StubbedBoundary>,
+};
+
+export type StubbedBoundary = {
+  ids: Array<number>,
+  // Whether the HTML has the boundary's fallback in place of its content.
+  isClientRendered: () => boolean,
 };

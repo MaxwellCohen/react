@@ -1074,6 +1074,7 @@ function stubForTee(
     requestId: tee._requestId,
     rows: new Map(),
     rendered: new Set(),
+    boundaries: [],
   };
   request.onStubbedValue = (id: number, value: mixed) => {
     if (request.stubbedEntry === null) {
@@ -5148,6 +5149,9 @@ function copyStaticHostNode(request: Request, node: any, depth: number): mixed {
     for (let i = 0; i < node.length; i++) {
       const child = copyStaticHostNode(request, node[i], depth);
       if (child === NOT_STATIC) {
+        for (let j = 0; j < i; j++) {
+          keepStaticCopy(request, node[j], copy[j]);
+        }
         return NOT_STATIC;
       }
       copy[i] = child;
@@ -5157,7 +5161,9 @@ function copyStaticHostNode(request: Request, node: any, depth: number): mixed {
   // $FlowFixMe[invalid-compare]
   if (t === 'object' && node.$$typeof === REACT_ELEMENT_TYPE) {
     // Each element is copied once per request, otherwise every ancestor of a
-    // non-static element walks all of the static content below it again.
+    // non-static element walks all of the static content below it again. A copy
+    // in a larger copy is not looked for again, so only the elements that turn
+    // out not to be static, and the static ones right below them, are cached.
     const cache: WeakMap<any, mixed> = request.staticHostCache as any;
     let copy = cache.get(node);
     if (copy === undefined) {
@@ -5168,11 +5174,26 @@ function copyStaticHostNode(request: Request, node: any, depth: number): mixed {
         return NOT_STATIC;
       }
       copy = copyStaticHostElement(request, node, depth + 1);
-      cache.set(node, copy);
+      if (copy === NOT_STATIC) {
+        cache.set(node, copy);
+      }
     }
     return copy;
   }
   return NOT_STATIC;
+}
+
+function keepStaticCopy(request: Request, node: any, copy: any): void {
+  if (copy === null || typeof copy !== 'object') {
+    return;
+  }
+  if (isArray(copy)) {
+    for (let i = 0; i < copy.length; i++) {
+      keepStaticCopy(request, node[i], copy[i]);
+    }
+  } else {
+    (request.staticHostCache as any).set(node, copy);
+  }
 }
 
 function copyStaticHostElement(
@@ -5201,6 +5222,9 @@ function copyStaticHostElement(
         ? copyStaticHostNode(request, value, depth)
         : copyStaticPropValue(value);
     if (propCopy === NOT_STATIC) {
+      if (copy.children !== undefined) {
+        keepStaticCopy(request, props.children, copy.children);
+      }
       return NOT_STATIC;
     }
     if (propCopy !== undefined) {
@@ -6630,12 +6654,12 @@ function emitStubbedRowsRequestIdChunk(
 // framework's `htmlFirst` thenable settles, which says that the HTML render is
 // done. The rows the reader didn't render are then written to the stream as
 // ordinary rows under the id their stub refers to, and the browser resolves
-// the stub from those.
+// the stub from those. So are the rows of a boundary that errored, whose
+// content the reader rendered in part and then left out of the HTML.
 //
-// If the thenable rejects, the HTML can't be relied on (a boundary errored on
-// the server, or the render was aborted), and every row is written. A stub
-// with neither HTML nor a late row asks the framework for the full payload
-// (onMissingHTML).
+// If the thenable rejects, there is no HTML to rely on (the shell errored),
+// and every row is written. A stub with neither HTML nor a late row asks the
+// framework for the full payload (onMissingHTML).
 function holdForLateStubbedRows(
   request: Request,
   entry: StubbedRowsEntry,
@@ -6645,7 +6669,10 @@ function holdForLateStubbedRows(
 }
 
 function releaseStubbedHold(request: Request): void {
-  if (request.stubbedEntry !== null) {
+  const entry = request.stubbedEntry;
+  if (entry !== null) {
+    // Let go of the reader's boundaries.
+    entry.boundaries = null;
     request.stubbedEntry = null;
     request.pendingChunks--;
   }
@@ -6669,6 +6696,15 @@ function settleStubbedRows(request: Request, all: boolean): void {
   try {
     try {
       const rendered = entry.rendered;
+      const boundaries = entry.boundaries;
+      if (boundaries !== null) {
+        for (let i = 0; i < boundaries.length; i++) {
+          const boundary = boundaries[i];
+          if (boundary.isClientRendered()) {
+            boundary.ids.forEach(id => rendered.delete(id));
+          }
+        }
+      }
       entry.rows.forEach((value, id) => {
         if (all || !rendered.has(id)) {
           const task = createTaskWithID(
