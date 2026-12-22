@@ -39,6 +39,7 @@
  */
 
 import {checkHtmlStringCoercion} from 'shared/CheckStringCoercion';
+import {enableFlightHTMLFirst} from 'shared/ReactFeatureFlags';
 
 const matchHtmlRegExp = /["'&<>]/;
 
@@ -55,18 +56,37 @@ function escapeHtml(string: string) {
     checkHtmlStringCoercion(string);
   }
   const str = '' + string;
-  const match = matchHtmlRegExp.exec(str);
-
-  if (!match) {
-    return str;
+  let index = 0;
+  if (enableFlightHTMLFirst && str.length <= 64) {
+    // A scan is cheaper than a regular expression match on short strings.
+    for (; index < str.length; index++) {
+      const code = str.charCodeAt(index);
+      if (
+        code === 34 ||
+        code === 38 ||
+        code === 39 ||
+        code === 60 ||
+        code === 62
+      ) {
+        break;
+      }
+    }
+    if (index === str.length) {
+      return str;
+    }
+  } else {
+    const match = matchHtmlRegExp.exec(str);
+    if (!match) {
+      return str;
+    }
+    index = match.index;
   }
 
   let escape;
   let html = '';
-  let index;
   let lastIndex = 0;
 
-  for (index = match.index; index < str.length; index++) {
+  for (; index < str.length; index++) {
     switch (str.charCodeAt(index)) {
       case 34: // "
         escape = '&quot;';

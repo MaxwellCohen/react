@@ -37,6 +37,7 @@ import type {
   FormatContext,
   HoistableState,
 } from './ReactFizzConfig';
+import type {StubbedBoundary} from 'shared/ReactFlightTee';
 import type {ContextSnapshot} from './ReactFizzNewContext';
 import type {ComponentStackNode} from './ReactFizzComponentStack';
 import type {TreeContext} from './ReactFizzTreeContext';
@@ -77,6 +78,7 @@ import {
   pushStartInstance,
   pushEndInstance,
   pushSegmentFinale,
+  pushStubbedRowMarker,
   getChildFormatContext,
   getSuspenseFallbackFormatContext,
   getSuspenseContentFormatContext,
@@ -178,6 +180,7 @@ import {
   REACT_ACTIVITY_TYPE,
   REACT_OPTIMISTIC_KEY,
   REACT_RECOVERABLE_TYPE,
+  REACT_STUBBED_RENDERED_TYPE,
 } from 'shared/ReactSymbols';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
 import {
@@ -190,6 +193,7 @@ import {
   enableFizzBlockingRender,
   enableCPUSuspense,
   enableSuspenseThrottleConfig,
+  enableFlightHTMLFirst,
 } from 'shared/ReactFeatureFlags';
 import {
   getValidSuspenseThrottle,
@@ -284,6 +288,10 @@ type SuspenseBoundary = {
     fallbackNode: null | ReplayNode, // used to track the fallback for replay nodes
   },
   errorDigest: ?string, // the error hash if it errors
+  // enableFlightHTMLFirst: the boundary this one is in, and the Flight stubs
+  // rendered in this one, see trackStubInBoundary.
+  parent: null | SuspenseBoundary,
+  stubs: null | StubbedBoundary,
   // DEV-only fields
   errorMessage?: null | string, // the error string if it errors
   errorStack?: null | string, // the error stack if it errors
@@ -357,6 +365,20 @@ const ERRORED = 4;
 const POSTPONED = 5;
 
 type Root = null;
+
+// enableFlightHTMLFirst: whether a task renders inside an Activity boundary.
+// It is a context, so that the tasks that continue the render after a
+// suspension have it too.
+const ActivityMarkerContext: ReactContext<boolean> = {
+  $$typeof: REACT_CONTEXT_TYPE,
+  _currentValue: false,
+  _currentValue2: false,
+  _threadCount: 0,
+  Provider: null as any,
+  Consumer: null as any,
+  _currentRenderer: null,
+  _currentRenderer2: null,
+};
 
 type Segment = {
   status: 0 | 1 | 2 | 3 | 4 | 5,
@@ -914,6 +936,7 @@ function createSuspenseBoundary(
   fallbackAbortableTasks: Set<Task>,
   preamble: null | Preamble,
   defer: boolean,
+  parent: null | SuspenseBoundary,
 ): SuspenseBoundary {
   const boundary: SuspenseBoundary = {
     status: PENDING,
@@ -930,6 +953,8 @@ function createSuspenseBoundary(
     fallbackState: createHoistableState(),
     preamble,
     tracked: null,
+    parent: enableFlightHTMLFirst ? parent : null,
+    stubs: null,
   };
   if (__DEV__) {
     // DEV-only fields for hidden class
@@ -1571,6 +1596,7 @@ function renderSuspenseBoundary(
     fallbackAbortSet,
     canHavePreamble(task.formatContext) ? createPreamble() : null,
     defer,
+    parentBoundary,
   );
   if (enableSuspenseThrottleConfig) {
     setSuspenseBoundaryThrottle(newBoundary, props.unstable_throttle);
@@ -1872,6 +1898,7 @@ function replaySuspenseBoundary(
     fallbackAbortSet,
     canHavePreamble(task.formatContext) ? createPreamble() : null,
     defer,
+    parentBoundary,
   );
   if (enableSuspenseThrottleConfig) {
     setSuspenseBoundaryThrottle(resumedBoundary, props.unstable_throttle);
@@ -3084,9 +3111,15 @@ function renderActivity(
       // A visible Activity boundary has its children rendered inside the boundary.
       const prevKeyPath = task.keyPath;
       task.keyPath = keyPath;
+      if (enableFlightHTMLFirst) {
+        task.context = pushProvider(ActivityMarkerContext, true);
+      }
       // We use the non-destructive form because if something suspends, we still
       // need to pop back up and finish the end comment.
       renderNode(request, task, props.children, -1);
+      if (enableFlightHTMLFirst) {
+        task.context = popProvider(ActivityMarkerContext);
+      }
       task.keyPath = prevKeyPath;
       pushEndActivityBoundary(segment.chunks, request.renderState);
       segment.lastPushedText = false;
@@ -3335,6 +3368,74 @@ function resumeNode(
   }
 }
 
+// enableFlightHTMLFirst: a boundary that errors, or that is in one that does,
+// is left out of the HTML with the stubs that were rendered in it. Whether it
+// will is only known at the end, so the server asks then.
+function trackStubInBoundary(boundary: SuspenseBoundary, payload: any): void {
+  let stubs = boundary.stubs;
+  if (stubs === null) {
+    const boundaries = payload.entry.boundaries;
+    if (boundaries === null) {
+      // The server has written the late rows already.
+      return;
+    }
+    stubs = boundary.stubs = {
+      ids: [] as Array<number>,
+      isClientRendered: isClientRendered.bind(null, boundary),
+    };
+    boundaries.push(stubs);
+  }
+  stubs.ids.push(payload.id);
+}
+
+function isClientRendered(boundary: SuspenseBoundary): boolean {
+  let current: null | SuspenseBoundary = boundary;
+  while (current !== null) {
+    if (current.status === CLIENT_RENDERED) {
+      return true;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+// enableFlightHTMLFirst: a resume skips what the prelude already has. Flight
+// stubs in it (lazy nodes branded by the Flight client) are in the HTML, so
+// count them as rendered, or the server would send their rows again. Walks host
+// elements, Fragments and arrays; never props of components or boundaries.
+function countStubsAsRendered(children: mixed): void {
+  if (typeof children !== 'object' || children === null) {
+    return;
+  }
+  if (isArray(children)) {
+    for (let i = 0; i < children.length; i++) {
+      countStubsAsRendered(children[i]);
+    }
+    return;
+  }
+  const node: any = children;
+  switch (node.$$typeof) {
+    case REACT_LAZY_TYPE: {
+      const payload = node._payload;
+      if (
+        typeof payload === 'object' &&
+        payload !== null &&
+        payload.$$typeof === REACT_STUBBED_RENDERED_TYPE
+      ) {
+        payload.entry.rendered.add(payload.id);
+      }
+      return;
+    }
+    case REACT_ELEMENT_TYPE: {
+      const type = node.type;
+      if (typeof type === 'string' || type === REACT_FRAGMENT_TYPE) {
+        countStubsAsRendered(node.props.children);
+      }
+      return;
+    }
+  }
+}
+
 function replayElement(
   request: Request,
   task: ReplayTask,
@@ -3455,6 +3556,9 @@ function replayElement(
   }
   // We didn't find any matching nodes. We assume that this element was already
   // rendered in the prelude and skip it.
+  if (enableFlightHTMLFirst) {
+    countStubsAsRendered(task.node);
+  }
 }
 
 function validateIterable(
@@ -3698,6 +3802,34 @@ function retryNode(request: Request, task: Task): void {
         if (request.aborted) {
           // eslint-disable-next-line no-throw-literal
           throw null;
+        }
+        if (enableFlightHTMLFirst) {
+          const payload = lazyNode._payload as any;
+          if (
+            typeof payload === 'object' &&
+            payload !== null &&
+            payload.$$typeof === REACT_STUBBED_RENDERED_TYPE
+          ) {
+            const boundary = task.blockedBoundary;
+            if (boundary !== null) {
+              trackStubInBoundary(boundary, payload);
+            }
+            // Mark where the DOM of the stub starts. A replay skips what the
+            // prelude has, along with its marker. React can only discard DOM
+            // that is in a boundary, which it hydrates on its own, so a stub
+            // outside of them has no marker.
+            if (
+              task.replay === null &&
+              (boundary !== null || readContext(ActivityMarkerContext))
+            ) {
+              pushStubbedRowMarker(
+                (task.blockedSegment as any).chunks,
+                payload.entry.requestId.toString(16) +
+                  ':' +
+                  payload.id.toString(16),
+              );
+            }
+          }
         }
         // Now we render the resolved node
         renderNodeDestructive(request, task, resolvedNode, childIndex);
@@ -3970,7 +4102,11 @@ function replayFragment(
     // We finished rendering this node, so now we can consume this
     // slot. This must happen after in case we rerender this task.
     replayNodes.splice(j, 1);
-    break;
+    return;
+  }
+  // Not on the path: the prelude has it.
+  if (enableFlightHTMLFirst) {
+    countStubsAsRendered(children);
   }
 }
 
@@ -4884,6 +5020,7 @@ function abortRemainingSuspenseBoundary(
     new Set(),
     null,
     false,
+    null,
   );
   resumedBoundary.parentFlushed = true;
   // We restore the same id of this boundary as was used during prerender.
