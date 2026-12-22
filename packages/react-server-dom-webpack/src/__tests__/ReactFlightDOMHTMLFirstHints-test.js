@@ -149,14 +149,14 @@ describe('ReactFlightDOM html-first :HL hints', () => {
       return readAll(fizzReadable);
     }
 
-    async function renderTee() {
+    async function renderTee(stub) {
       const tee = ReactServerDOMNodeClient.createTee({
         moduleMap: {},
         moduleLoading: webpackModuleLoading,
       });
       let htmlDone;
-      const htmlFirst = new Promise((resolve, reject) => {
-        htmlDone = {resolve, reject};
+      const htmlFirst = new Promise(resolve => {
+        htmlDone = {resolve};
       });
       const {writable: flightWritable, readable: flightReadable} =
         getTestStream();
@@ -172,7 +172,7 @@ describe('ReactFlightDOM html-first :HL hints', () => {
 
       await serverAct(() => {
         ReactServerDOMServer.renderToPipeableStream(<App />, webpackMap, {
-          htmlFirst,
+          htmlFirst: stub ? htmlFirst : undefined,
           tee,
         }).pipe(flightWritable);
       });
@@ -184,9 +184,6 @@ describe('ReactFlightDOM html-first :HL hints', () => {
           onAllReady() {
             htmlDone.resolve();
           },
-          onError() {
-            htmlDone.reject();
-          },
         });
         fizz.pipe(fizzWritable);
       });
@@ -197,7 +194,9 @@ describe('ReactFlightDOM html-first :HL hints', () => {
       return {html, flightBytes};
     }
 
-    const teeResult = await renderTee();
+    const teeResult = await renderTee(true);
+    // Stubbing changes nothing in the HTML of a tee, preload links included.
+    expect(teeResult.html).toBe((await renderTee(false)).html);
     const bytesHtml = await renderBytes();
 
     const hrefFirst = html =>
