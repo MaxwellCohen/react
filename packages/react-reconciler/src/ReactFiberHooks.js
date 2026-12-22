@@ -42,6 +42,7 @@ import {
   enableSchedulingProfiler,
   enableTransitionTracing,
   enableNoCloningMemoCache,
+  enableSuspendedMemoReuse,
   enableViewTransition,
   enableGestureTransition,
   enableResumingInterruptedRenders,
@@ -142,6 +143,12 @@ import {
   isSameNode,
 } from './ReactFiberPermanentFiber';
 import {markDidReadStore, getKeptMemoCache} from './ReactFiberPausedRender';
+import {
+  getAttempt,
+  getSuspendedAttempts,
+  saveSuspendedAttempts,
+} from './ReactFiberSuspendedHooks';
+import type {SuspendedAttempt} from './ReactFiberSuspendedHooks';
 import {now} from './Scheduler';
 import {
   trackUsedThenable,
@@ -184,6 +191,8 @@ export type UpdateQueue<S, A> = {
   dispatch: (A => mixed) | null,
   lastRenderedReducer: ((S, A) => S) | null,
   lastRenderedState: S | null,
+  // The fiber to update, if the one that this was created for had suspended.
+  fiber?: Fiber,
 };
 
 let didWarnAboutMismatchedHooksForComponent;
@@ -530,6 +539,9 @@ export function renderWithHooks<Props, SecondArg>(
   workInProgress.memoizedState = null;
   workInProgress.updateQueue = null;
   workInProgress.lanes = NoLanes;
+  if (enableSuspendedMemoReuse) {
+    startFromSuspendedAttempts(current, workInProgress);
+  }
 
   // The following should have already been reset
   // currentHook = null;
@@ -548,7 +560,9 @@ export function renderWithHooks<Props, SecondArg>(
   // Non-stateful hooks (e.g. context) don't get added to memoizedState,
   // so memoizedState would be null during updates and mounts.
   if (__DEV__) {
-    if (current !== null && current.memoizedState !== null) {
+    if (isResumingMount) {
+      ReactSharedInternals.H = HooksDispatcherOnRerenderInDEV;
+    } else if (current !== null && current.memoizedState !== null) {
       ReactSharedInternals.H = HooksDispatcherOnUpdateInDEV;
     } else if (hookTypesDev !== null) {
       // This dispatcher handles an edge case where a component is updating,
@@ -561,8 +575,9 @@ export function renderWithHooks<Props, SecondArg>(
       ReactSharedInternals.H = HooksDispatcherOnMountInDEV;
     }
   } else {
-    ReactSharedInternals.H =
-      current === null || current.memoizedState === null
+    ReactSharedInternals.H = isResumingMount
+      ? HooksDispatcherOnRerender
+      : current === null || current.memoizedState === null
         ? HooksDispatcherOnMount
         : HooksDispatcherOnUpdate;
   }
@@ -838,6 +853,7 @@ function renderWithHooksAgain<Props, SecondArg>(
     if (workInProgress.updateQueue != null) {
       resetFunctionComponentUpdateQueue(workInProgress.updateQueue as any);
     }
+    matchPropsOfAttempts(workInProgress.pendingProps);
 
     if (__DEV__) {
       // Also validate hook order for cascading updates.
@@ -974,7 +990,16 @@ export function resetHooksAfterThrow(): void {
   ReactSharedInternals.H = ContextOnlyDispatcher;
 }
 
-export function resetHooksOnUnwind(workInProgress: Fiber): void {
+export function resetHooksOnUnwind(
+  workInProgress: Fiber,
+  didSuspend: boolean,
+): void {
+  if (enableSuspendedMemoReuse && didSuspend) {
+    if (__DEV__) {
+      workInProgress._debugHookTypes = hookTypesDev;
+    }
+    saveSuspendedAttempts(workInProgress);
+  }
   if (didScheduleRenderPhaseUpdate) {
     // There were render phase updates. These are only valid for this render
     // phase, which we are now aborting. Remove the updates from the queues so
@@ -1012,6 +1037,149 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   localIdCounter = 0;
   thenableIndexCounter = 0;
   thenableState = null;
+}
+
+// What this component rendered with when it suspended, latest first, and then
+// what's committed.
+let suspendedAttempts: Array<SuspendedAttempt> | null = null;
+// How many of the props and states so far were the same in each of them. The
+// compiler's values are from the one with the most. Null if there are none.
+let matchCounts: Array<number> | null = null;
+let attemptOfMemoCache: SuspendedAttempt | null = null;
+let isResumingMount: boolean = false;
+
+function startFromSuspendedAttempts(
+  current: Fiber | null,
+  workInProgress: Fiber,
+): void {
+  const attempts = getSuspendedAttempts(workInProgress);
+  suspendedAttempts = null;
+  matchCounts = null;
+  attemptOfMemoCache = null;
+  isResumingMount = false;
+  if (attempts === null) {
+    return;
+  }
+  suspendedAttempts = attempts.slice();
+  if (current !== null) {
+    suspendedAttempts.push(getAttempt(current, current.memoizedProps));
+  } else {
+    // The same as when it's replayed after the data has arrived.
+    let last: Hook | null = null;
+    let hook = attempts[0].hooks;
+    while (hook !== null) {
+      if (hook.queue) {
+        hook.queue.fiber = workInProgress;
+      }
+      const copy: Hook = {
+        memoizedState: hook.memoizedState,
+        baseState: hook.baseState,
+        baseQueue: hook.baseQueue,
+        queue: hook.queue,
+        next: null,
+      };
+      if (last === null) {
+        workInProgress.memoizedState = copy;
+      } else {
+        last.next = copy;
+      }
+      last = copy;
+      hook = hook.next;
+    }
+    isResumingMount = last !== null;
+    if (__DEV__) {
+      hookTypesDev = attempts[0].hookTypes;
+    }
+  }
+  for (let i = 0; i < suspendedAttempts.length; i++) {
+    if (suspendedAttempts[i].memoCache !== null) {
+      attemptOfMemoCache = suspendedAttempts[0];
+      matchPropsOfAttempts(workInProgress.pendingProps);
+      return;
+    }
+  }
+}
+
+function matchPropsOfAttempts(props: any): void {
+  if (suspendedAttempts === null || attemptOfMemoCache === null) {
+    return;
+  }
+  const counts: Array<number> = [];
+  for (let i = 0; i < suspendedAttempts.length; i++) {
+    const attemptProps = suspendedAttempts[i].props;
+    let count = 0;
+    for (const name in props) {
+      count += is(attemptProps[name], props[name]) ? 1 : 0;
+    }
+    // A prop that isn't there anymore is different too, if it had a value.
+    for (const name in attemptProps) {
+      count -= name in props || attemptProps[name] === undefined ? 0 : 1;
+    }
+    counts.push(count);
+  }
+  matchCounts = counts;
+  pickMemoCacheOfAttempts();
+}
+
+function matchStateOfAttempts(state: mixed): void {
+  if (suspendedAttempts === null || matchCounts === null) {
+    return;
+  }
+  for (let i = 0; i < suspendedAttempts.length; i++) {
+    const hook = getHookOfAttempt(suspendedAttempts[i]);
+    if (hook !== null && is(hook.memoizedState, state)) {
+      matchCounts[i]++;
+    }
+  }
+  pickMemoCacheOfAttempts();
+}
+
+function pickMemoCacheOfAttempts(): void {
+  if (suspendedAttempts === null || matchCounts === null) {
+    return;
+  }
+  let best = 0;
+  for (let i = 1; i < suspendedAttempts.length; i++) {
+    best = matchCounts[i] > matchCounts[best] ? i : best;
+  }
+  if (attemptOfMemoCache !== suspendedAttempts[best]) {
+    attemptOfMemoCache = suspendedAttempts[best];
+    const saved = attemptOfMemoCache.memoCache || [];
+    const queue: FunctionComponentUpdateQueue | null =
+      currentlyRenderingFiber.updateQueue as any;
+    if (queue !== null && queue.memoCache) {
+      // The component already has these arrays.
+      queue.memoCache.data.forEach((slots, i) => {
+        for (let j = 0; j < slots.length; j++) {
+          slots[j] = saved[i] ? saved[i][j] : REACT_MEMO_CACHE_SENTINEL;
+        }
+      });
+    }
+  }
+}
+
+function getHookOfAttempt(attempt: SuspendedAttempt): Hook | null {
+  let hook = attempt.hooks;
+  let previous: any = currentlyRenderingFiber.memoizedState;
+  while (hook !== null && previous !== workInProgressHook) {
+    hook = hook.next;
+    previous = previous.next;
+  }
+  return hook;
+}
+
+// Finds the value that a `useMemo` or `useCallback` had for these dependencies.
+function getSuspendedMemo(deps: Array<mixed> | null): any {
+  if (suspendedAttempts !== null && deps !== null) {
+    for (let i = 0; i < suspendedAttempts.length; i++) {
+      const hook = getHookOfAttempt(suspendedAttempts[i]);
+      const memo = hook !== null ? hook.memoizedState : null;
+      if (memo !== null && areHookInputsEqual(deps, memo[1])) {
+        return memo;
+      }
+    }
+  }
+  return null;
 }
 
 function mountWorkInProgressHook(): Hook {
@@ -1282,6 +1450,12 @@ function useMemoCache(size: number): Array<mixed> {
     const data = getKeptMemoCache(currentlyRenderingFiber);
     if (data !== undefined) {
       memoCache = {data, index: 0 as number};
+    }
+  }
+  if (memoCache == null && attemptOfMemoCache !== null) {
+    const data = attemptOfMemoCache.memoCache;
+    if (data !== null) {
+      memoCache = {data: data.map(array => array.slice()), index: 0 as number};
     }
   }
   // Otherwise clone from the current fiber
@@ -1734,6 +1908,7 @@ function updateReducerImpl<S, A>(
   }
 
   const dispatch: Dispatch<A> = queue.dispatch as any;
+  matchStateOfAttempts(hook.memoizedState);
   return [hook.memoizedState, dispatch];
 }
 
@@ -1822,6 +1997,7 @@ function rerenderReducer<S, I, A>(
       current.lanes = mergeLanes(current.lanes, renderLanes);
     }
   }
+  matchStateOfAttempts(newState);
   return [newState, dispatch];
 }
 
@@ -3132,8 +3308,8 @@ function updateCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
       return prevState[0];
     }
   }
-  hook.memoizedState = [callback, nextDeps];
-  return callback;
+  hook.memoizedState = getSuspendedMemo(nextDeps) || [callback, nextDeps];
+  return hook.memoizedState[0];
 }
 
 function mountMemo<T>(
@@ -3168,6 +3344,11 @@ function updateMemo<T>(
     if (areHookInputsEqual(nextDeps, prevDeps)) {
       return prevState[0];
     }
+  }
+  const suspendedMemo = getSuspendedMemo(nextDeps);
+  if (suspendedMemo !== null) {
+    hook.memoizedState = suspendedMemo;
+    return suspendedMemo[0];
   }
   const nextValue = nextCreate();
   if (shouldDoubleInvokeUserFnsInHooksDEV) {
@@ -3363,6 +3544,7 @@ function startTransition<S>(
   callback: () => mixed,
   options?: StartTransitionOptions,
 ): void {
+  fiber = queue.fiber || fiber;
   const previousPriority = getCurrentUpdatePriority();
   setCurrentUpdatePriority(
     higherEventPriority(previousPriority, ContinuousEventPriority),
@@ -3749,12 +3931,17 @@ function mountId(): string {
   }
 
   hook.memoizedState = id;
+  hook.baseState = localIdCounter;
   return id;
 }
 
 function updateId(): string {
   const hook = updateWorkInProgressHook();
   const id: string = hook.memoizedState;
+  if (isResumingMount) {
+    // It counts the ids that are different in each component.
+    localIdCounter = hook.baseState;
+  }
   return id;
 }
 
@@ -3763,6 +3950,7 @@ function dispatchReducerAction<S, A>(
   queue: UpdateQueue<S, A>,
   action: A,
 ): void {
+  fiber = queue.fiber || fiber;
   if (__DEV__) {
     // using a reference to `arguments` bails out of GCC optimizations which affect function arity
     const args = arguments;
@@ -3806,6 +3994,7 @@ function dispatchSetState<S, A>(
   queue: UpdateQueue<S, A>,
   action: A,
 ): void {
+  fiber = queue.fiber || fiber;
   if (__DEV__) {
     // using a reference to `arguments` bails out of GCC optimizations which affect function arity
     const args = arguments;
@@ -3951,6 +4140,7 @@ function dispatchOptimisticSetState<S, A>(
   queue: UpdateQueue<S, A>,
   action: A,
 ): void {
+  fiber = queue.fiber || fiber;
   const transition = requestCurrentTransition();
 
   if (__DEV__) {

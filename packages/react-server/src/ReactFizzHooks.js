@@ -48,7 +48,7 @@ import {
   REACT_MEMO_CACHE_SENTINEL,
   REACT_STORE_TYPE,
 } from 'shared/ReactSymbols';
-import {enableStore} from 'shared/ReactFeatureFlags';
+import {enableStore, enableSuspendedMemoReuse} from 'shared/ReactFeatureFlags';
 import {checkAttributeStringCoercion} from 'shared/CheckStringCoercion';
 import {getFormState} from './ReactFizzServer';
 
@@ -305,6 +305,12 @@ export function prepareToUseHooks(
   actionStateMatchingIndex = -1;
   thenableIndexCounter = 0;
   thenableState = prevThenableState;
+  if (enableSuspendedMemoReuse && prevThenableState !== null) {
+    // Continue with the hooks that it had when it suspended.
+    [currentlyRenderingComponent, firstWorkInProgressHook] = (
+      prevThenableState as any
+    )._hooks;
+  }
 }
 
 export function prepareToUseThenableState(
@@ -882,6 +888,12 @@ export function unwrapThenable<T>(thenable: Thenable<T>): T {
   if (thenableState === null) {
     thenableState = createThenableState();
   }
+  if (enableSuspendedMemoReuse) {
+    (thenableState as any)._hooks = [
+      currentlyRenderingComponent,
+      firstWorkInProgressHook,
+    ];
+  }
   return trackUsedThenable(thenableState, thenable, index);
 }
 
@@ -895,9 +907,16 @@ export function readPreviousThenableFromState<T>(): T | void {
 }
 
 function useMemoCache(size: number): Array<mixed> {
+  const hook = enableSuspendedMemoReuse ? createWorkInProgressHook() : null;
+  if (hook !== null && hook.memoizedState !== null) {
+    return hook.memoizedState;
+  }
   const data = new Array<any>(size);
   for (let i = 0; i < size; i++) {
     data[i] = REACT_MEMO_CACHE_SENTINEL;
+  }
+  if (hook !== null) {
+    hook.memoizedState = data;
   }
   return data;
 }

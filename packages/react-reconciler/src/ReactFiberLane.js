@@ -981,6 +981,16 @@ export function getLaneStorage(index: number): LaneStorage {
   return lane.storage;
 }
 
+// For a lane that continues the work of one that was released.
+export function setLaneStorage(index: number, storage: LaneStorage): void {
+  // The caller already holds this lane.
+  const lane: LaneInstance = laneInstances[index] as any;
+  if (lane.storage === null) {
+    lane.storage = storage;
+    lanesWithStorage |= 1 << index;
+  }
+}
+
 export function markRootUpdated(root: FiberRoot, updateLane: Lane) {
   holdRootLanes(root, updateLane);
   root.pendingLanes |= updateLane;

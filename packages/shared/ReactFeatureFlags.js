@@ -150,6 +150,11 @@ export const enablePermanentTree: boolean = false;
 // instead of starting over. Needs enablePermanentTree.
 export const enableResumingInterruptedRenders: boolean = false;
 
+// Reuse useMemo values and React Compiler memo caches across render attempts
+// that suspended before committing, on mount and on update. The client needs
+// enableResumingInterruptedRenders and lane storage (!disableClientCache).
+export const enableSuspendedMemoReuse: boolean = false;
+
 // Test in www before enabling in open source.
 // Enables DOM-server to stream its instruction set as data-attributes
 // (handled with an MutationObserver) instead of inline-scripts

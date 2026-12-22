@@ -8,9 +8,13 @@
  */
 
 import type {ReactStore} from 'shared/ReactTypes';
-import type {Fiber, FiberRoot} from './ReactInternalTypes';
+import type {Fiber, FiberRoot, LaneStorage} from './ReactInternalTypes';
 import type {Lane, Lanes} from './ReactFiberLane';
-import {enableStore, enableSchedulingProfiler} from 'shared/ReactFeatureFlags';
+import {
+  enableStore,
+  enableSchedulingProfiler,
+  enableSuspendedMemoReuse,
+} from 'shared/ReactFeatureFlags';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
 import is from 'shared/objectIs';
 import {
@@ -22,6 +26,7 @@ import {
   markRootEntangled,
   pickArbitraryLane,
   pickArbitraryLaneIndex,
+  setLaneStorage,
 } from './ReactFiberLane';
 import {getLaneStorage, peekLaneStorage} from './ReactFiberLaneStorage';
 import {
@@ -298,9 +303,18 @@ export function entangleStoreUpdates(root: FiberRoot): void {
   }
 }
 
+// The storage of a lane that this commit releases without rendering it. If a
+// reader skipped its write, then the lane that the write moves to gets it.
+let skippedLaneStorage: LaneStorage | null = null;
+
 // Runs before markRootFinished releases this root's lane storage. Another
 // root can still be using the same bit and must keep its own subscriptions.
-export function finishStoreLanes(root: FiberRoot, remaining: Lanes): void {
+export function finishStoreLanes(
+  root: FiberRoot,
+  remaining: Lanes,
+  rendered: Lanes,
+): void {
+  skippedLaneStorage = null;
   let released = root.pendingLanes & ~remaining;
   const state = roots.get(root);
   if (state !== undefined) {
@@ -321,6 +335,9 @@ export function finishStoreLanes(root: FiberRoot, remaining: Lanes): void {
     released &= ~lane;
     const storage = peekLaneStorage(index);
     if (storage === null) continue;
+    if (enableSuspendedMemoReuse && (lane & rendered) === NoLanes) {
+      skippedLaneStorage = storage;
+    }
     const observed: Array<Store> | void = storage.get(root);
     if (observed !== undefined) {
       storage.delete(root);
@@ -550,6 +567,9 @@ export function commitStoreReads(
         addPendingWrite(getRootStores(root), store, value, lane);
         enqueueConcurrentStoreUpdate(root, finished, lane);
         scheduleUpdateOnFiber(root, finished, lane);
+        if (skippedLaneStorage !== null) {
+          setLaneStorage(pickArbitraryLaneIndex(lane), skippedLaneStorage);
+        }
       }
     }
   }

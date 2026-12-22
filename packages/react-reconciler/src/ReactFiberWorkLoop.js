@@ -2172,7 +2172,10 @@ function resetWorkInProgressStack() {
   } else {
     // Work-in-progress is in suspended state. Reset the work loop and unwind
     // both the suspended fiber and all its parents.
-    resetSuspendedWorkLoopOnUnwind(workInProgress);
+    resetSuspendedWorkLoopOnUnwind(
+      workInProgress,
+      workInProgressSuspendedReason,
+    );
     interruptedWork = workInProgress;
   }
   while (interruptedWork !== null) {
@@ -2607,10 +2610,13 @@ function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
   return rootWorkInProgress;
 }
 
-function resetSuspendedWorkLoopOnUnwind(fiber: Fiber) {
+function resetSuspendedWorkLoopOnUnwind(fiber: Fiber, reason: SuspendedReason) {
   // Reset module-level state that was set during the render phase.
   resetContextDependencies();
-  resetHooksOnUnwind(fiber);
+  resetHooksOnUnwind(
+    fiber,
+    reason !== SuspendedOnError && reason !== SuspendedOnDeprecatedThrowPromise,
+  );
   resetChildReconcilerOnUnwind();
 }
 
@@ -3599,7 +3605,7 @@ function throwAndUnwindWorkLoop(
   //
   // Return to the normal work loop. This will unwind the stack, and potentially
   // result in showing a fallback.
-  resetSuspendedWorkLoopOnUnwind(unitOfWork);
+  resetSuspendedWorkLoopOnUnwind(unitOfWork, suspendedReason);
   markThrew(unitOfWork, suspendedReason !== SuspendedOnError);
 
   const returnFiber = unitOfWork.return;
@@ -4189,7 +4195,7 @@ function commitRoot(
   // The root releases its finished lanes below. Hold them through layout,
   // which a View Transition may defer until after the current task.
   holdLanes(lanes);
-  if (enableStore) finishStoreLanes(root, remainingLanes);
+  if (enableStore) finishStoreLanes(root, remainingLanes, lanes);
   markRootFinished(
     root,
     lanes,
