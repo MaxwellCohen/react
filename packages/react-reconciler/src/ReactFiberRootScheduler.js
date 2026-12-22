@@ -47,6 +47,7 @@ import {
   getExecutionContext,
   getWorkInProgressRoot,
   getWorkInProgressRootRenderLanes,
+  getLanesAlreadyRendering,
   getRootWithPendingPassiveEffects,
   getPendingPassiveEffectsLanes,
   hasPendingCommitEffects,
@@ -203,6 +204,7 @@ function flushSyncWorkAcrossRoots_impl(syncTransitionLanes: Lanes | Lane) {
           root,
           root === workInProgressRoot ? workInProgressRootRenderLanes : NoLanes,
           rootHasPendingCommit,
+          getLanesAlreadyRendering(),
         );
         if (
           (includesSyncLane(nextLanes) ||
@@ -391,6 +393,7 @@ function scheduleTaskForRootDuringMicrotask(
           root,
           root === workInProgressRoot ? workInProgressRootRenderLanes : NoLanes,
           rootHasPendingCommit,
+          getLanesAlreadyRendering(),
         );
 
   const existingCallbackNode = root.callbackNode;
@@ -553,6 +556,7 @@ function performWorkOnRootViaSchedulerTask(
     root,
     root === workInProgressRoot ? workInProgressRootRenderLanes : NoLanes,
     rootHasPendingCommit,
+    getLanesAlreadyRendering(),
   );
   if (lanes === NoLanes) {
     // No more work on this root.

@@ -453,6 +453,7 @@ import {
   releasePausedRendersOnCommit,
   startRender,
   keepMemoCache,
+  markReadFromLaneStorage,
 } from './ReactFiberPausedRender';
 
 const PossiblyWeakMap = typeof WeakMap === 'function' ? WeakMap : Map;
@@ -894,6 +895,10 @@ export function interruptStoreRender(root: FiberRoot, lanes: Lanes): void {
     (lanes & workInProgressRootEntangledRenderLanes) !== NoLanes &&
     (executionContext & RenderContext) === NoContext
   ) {
+    if (enableResumingInterruptedRenders) {
+      // The store changed without a new lane, so what rendered is outdated.
+      getAttempt().mustStartOver = true;
+    }
     prepareFreshStack(root, NoLanes);
     ensureRootIsScheduled(root);
   }
@@ -901,6 +906,24 @@ export function interruptStoreRender(root: FiberRoot, lanes: Lanes): void {
 
 export function getCommittingRoot(): FiberRoot | null {
   return pendingEffectsRoot;
+}
+
+// Includes the lanes that were entangled with this render, except those that
+// got another update since it started.
+export function getLanesAlreadyRendering(): Lanes {
+  return removeLanes(
+    workInProgressRootEntangledRenderLanes,
+    workInProgressRootInterleavedUpdatedLanes,
+  );
+}
+
+// The cache entries that a component reads belong to the lanes of its render.
+export function markClientCacheRead(): void {
+  if ((executionContext & RenderContext) !== NoContext) {
+    if (workInProgress !== null) {
+      markReadFromLaneStorage(workInProgress);
+    }
+  }
 }
 
 export function getWorkInProgressRootRenderLanes(): Lanes {
@@ -2523,6 +2546,8 @@ function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
 
   pauseUncommittedRenders(root);
   resetWorkInProgressStack();
+  // This affects which paused render can continue.
+  if (enableStore) entangleStoreUpdates(root);
   const resumed = startRender(
     root,
     lanes,
@@ -2567,7 +2592,6 @@ function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
   // which is currently suspended. We should be able to render the Transition
   // and Sync lane in the same batch, but at Transition priority, because the
   // Sync lane already suspended.
-  if (enableStore) entangleStoreUpdates(root);
   entangledRenderLanes = workInProgressRootEntangledRenderLanes =
     getEntangledLanes(root, lanes);
   if (enableStore) prepareStoreHydration(root, entangledRenderLanes);
