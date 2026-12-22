@@ -2008,15 +2008,9 @@ describe('ReactDOMServerPartialHydration', () => {
       resolve();
       await promise;
     });
-    if (gate(flags => flags.enableSuspendedMemoReuse)) {
-      // The hydration attempt that suspended kept its state queue, so the
-      // update that was scheduled during it is not thrown away.
-      assertLog(['Child', 'Sibling', 'Child']);
-      expect(container.textContent).toBe('Hi');
-    } else {
-      assertLog(['Child', 'Sibling']);
-      expect(container.textContent).toBe('Hello');
-    }
+    assertLog(['Child', 'Sibling']);
+
+    expect(container.textContent).toBe('Hello');
   });
 
   it('blocks the update to hydrate first if context has changed', async () => {

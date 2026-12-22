@@ -454,40 +454,6 @@ describe('ReactDOMSuspendedMemoReuse', () => {
     expect(calls).toBe(1);
   });
 
-  // TODO: Remove this test when throwing a promise to suspend is no longer
-  // supported (it's deprecated in favor of `use`).
-  // @gate enableSuspendedMemoReuse
-  it('Fizz reuses a promise from useMemo that a component throws directly', async () => {
-    let calls = 0;
-    let done = false;
-    let resolve;
-    function Child() {
-      const p = useMemo(() => {
-        calls++;
-        return new Promise(r => {
-          resolve = () => {
-            done = true;
-            r();
-          };
-        });
-      }, []);
-      if (!done) {
-        throw p;
-      }
-      return <span>hello</span>;
-    }
-    const result = renderToPipeable(
-      <Suspense fallback="Loading">
-        <Child />
-      </Suspense>,
-    );
-    await new Promise(r => setImmediate(r));
-    resolve();
-    const html = await result;
-    expect(html).toContain('hello');
-    expect(calls).toBe(1);
-  });
-
   // @gate enableSuspendedMemoReuse
   it('Fizz reuses the compiler memo cache of a component that suspends', async () => {
     let calls = 0;

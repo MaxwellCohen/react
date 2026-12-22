@@ -247,7 +247,6 @@ export function getNextLanes(
   root: FiberRoot,
   wipLanes: Lanes,
   rootHasPendingCommit: boolean,
-  wipEntangledLanes: Lanes = NoLanes,
 ): Lanes {
   // Early bailout if there's no pending work left.
   const pendingLanes = root.pendingLanes;
@@ -335,13 +334,7 @@ export function getNextLanes(
   }
 
   if (enableResumingInterruptedRenders) {
-    // An entangled lane that's already rendering isn't a new update. Adding
-    // it to wipLanes would restart the render on its first yield, possibly
-    // before a suspended component has even unwound.
-    const newerLanes = removeLanes(
-      getNewerTransitionLanes(root, wipLanes),
-      wipEntangledLanes,
-    );
+    const newerLanes = getNewerTransitionLanes(root, wipLanes);
     if (
       newerLanes !== NoLanes &&
       getHighestPriorityLane(nextLanes) >= getHighestPriorityLane(wipLanes)
@@ -980,6 +973,16 @@ export function getLaneStorage(index: number): LaneStorage {
     lanesWithStorage |= 1 << index;
   }
   return lane.storage;
+}
+
+// For a lane that continues the work of one that was released.
+export function setLaneStorage(index: number, storage: LaneStorage): void {
+  // The caller already holds this lane.
+  const lane: LaneInstance = laneInstances[index] as any;
+  if (lane.storage === null) {
+    lane.storage = storage;
+    lanesWithStorage |= 1 << index;
+  }
 }
 
 export function markRootUpdated(root: FiberRoot, updateLane: Lane) {

@@ -132,7 +132,7 @@ import {
   HooksDispatcher,
   currentResumableState,
   setCurrentResumableState,
-  resetHooksAfterThrow,
+  getThenableStateAfterSuspending,
   unwrapThenable,
   readPreviousThenableFromState,
   getActionStateCount,
@@ -4535,7 +4535,7 @@ function renderNode(
     try {
       return renderNodeDestructive(request, task, node, childIndex);
     } catch (thrownValue) {
-      const thenableState = resetHooksAfterThrow(thrownValue);
+      resetHooksState();
 
       x =
         thrownValue === SuspenseException
@@ -4554,6 +4554,10 @@ function renderNode(
         // $FlowFixMe[method-unbinding]
         if (typeof x.then === 'function') {
           const wakeable: Wakeable = x as any;
+          const thenableState =
+            thrownValue === SuspenseException
+              ? getThenableStateAfterSuspending()
+              : null;
           const newTask = spawnNewSuspendedReplayTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -4586,6 +4590,10 @@ function renderNode(
           // performance but it can lead to stack overflows in extremely deep trees.
           // We do have the ability to create a trampoile if this happens which makes
           // this kind of zero-cost.
+          const thenableState =
+            thrownValue === SuspenseException
+              ? getThenableStateAfterSuspending()
+              : null;
           const newTask = spawnNewSuspendedReplayTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -4625,7 +4633,7 @@ function renderNode(
     try {
       return renderNodeDestructive(request, task, node, childIndex);
     } catch (thrownValue) {
-      const thenableState = resetHooksAfterThrow(thrownValue);
+      resetHooksState();
 
       // Reset the write pointers to where we started.
       segment.children.length = childrenLength;
@@ -4648,6 +4656,10 @@ function renderNode(
           request.trackedPostpones !== null &&
           task.blockedBoundary !== null
         ) {
+          const thenableState =
+            thrownValue === SuspenseException
+              ? getThenableStateAfterSuspending()
+              : null;
           postponeNewSuspendedRenderTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -4680,6 +4692,10 @@ function renderNode(
         // $FlowFixMe[method-unbinding]
         if (typeof x.then === 'function') {
           const wakeable: Wakeable = x as any;
+          const thenableState =
+            thrownValue === SuspenseException
+              ? getThenableStateAfterSuspending()
+              : null;
           const newTask = spawnNewSuspendedRenderTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -4711,6 +4727,10 @@ function renderNode(
           // performance but it can lead to stack overflows in extremely deep trees.
           // We do have the ability to create a trampoile if this happens which makes
           // this kind of zero-cost.
+          const thenableState =
+            thrownValue === SuspenseException
+              ? getThenableStateAfterSuspending()
+              : null;
           const newTask = spawnNewSuspendedRenderTask(
             request,
             // $FlowFixMe[incompatible-type]: Refined.
@@ -5040,10 +5060,7 @@ function abortTask(task: Task, request: Request): void {
         debugInfo = node._debugInfo;
       }
       pushHaltedAwaitOnComponentStack(task, debugInfo);
-      // A component that threw a thenable directly has an empty state.
-      // TODO: Remove the length check when throwing a promise to suspend is no
-      // longer supported.
-      if (task.thenableState !== null && task.thenableState.length > 0) {
+      if (task.thenableState !== null) {
         pushSuspendedCallSiteOnComponentStack(request, task);
       }
     }
@@ -5608,7 +5625,7 @@ function retryRenderTask(
     finishedSegment(request, task.blockedBoundary, segment);
     finishedTask(request, task.blockedBoundary, task.row, segment);
   } catch (thrownValue: mixed) {
-    const thenableState = resetHooksAfterThrow(thrownValue);
+    resetHooksState();
 
     // Reset the write pointers to where we started.
     segment.children.length = childrenLength;
@@ -5630,7 +5647,7 @@ function retryRenderTask(
         // the normal suspension path below that stores the thenable state.
         // Preserve it before finishing the abort so DEV can replay the task
         // and include this suspended use() call site in the owner stack.
-        task.thenableState = thenableState;
+        task.thenableState = getThenableStateAfterSuspending();
       }
       // The task has unwound from user code, so it must no longer appear to
       // be the currently rendering task while we synchronously finish it.
@@ -5646,7 +5663,10 @@ function retryRenderTask(
       if (typeof x.then === 'function') {
         // Something suspended again, let's pick it back up later.
         segment.status = PENDING;
-        task.thenableState = thenableState;
+        task.thenableState =
+          thrownValue === SuspenseException
+            ? getThenableStateAfterSuspending()
+            : null;
         const ping = task.ping;
         // We've asserted that x is a thenable above
         (x as any).then(ping.resolve, ping.reject);
@@ -5727,7 +5747,7 @@ function retryReplayTask(request: Request, task: ReplayTask): void {
     task.abortSet.delete(task);
     finishedTask(request, task.blockedBoundary, task.row, null);
   } catch (thrownValue) {
-    const thenableState = resetHooksAfterThrow(thrownValue);
+    resetHooksState();
 
     const x =
       thrownValue === SuspenseException
@@ -5745,7 +5765,7 @@ function retryReplayTask(request: Request, task: ReplayTask): void {
         // the normal suspension path below that stores the thenable state.
         // Preserve it before finishing the abort so DEV can replay the task
         // and include this suspended use() call site in the owner stack.
-        task.thenableState = thenableState;
+        task.thenableState = getThenableStateAfterSuspending();
       }
       // The task has unwound from user code, so it must no longer appear to
       // be the currently rendering task while we synchronously finish it.
@@ -5763,7 +5783,10 @@ function retryReplayTask(request: Request, task: ReplayTask): void {
         // Something suspended again, let's pick it back up later.
         const ping = task.ping;
         x.then(ping.resolve, ping.reject);
-        task.thenableState = thenableState;
+        task.thenableState =
+          thrownValue === SuspenseException
+            ? getThenableStateAfterSuspending()
+            : null;
         return;
       }
       if (

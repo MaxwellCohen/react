@@ -26,6 +26,7 @@ import {
   markRootEntangled,
   pickArbitraryLane,
   pickArbitraryLaneIndex,
+  setLaneStorage,
 } from './ReactFiberLane';
 import {getLaneStorage, peekLaneStorage} from './ReactFiberLaneStorage';
 import {
@@ -50,8 +51,6 @@ import {enqueueConcurrentStoreUpdate} from './ReactFiberConcurrentUpdates';
 import {markStateUpdateScheduled} from './ReactFiberDevToolsHook';
 import {DehydratedFragment} from './ReactWorkTags';
 import {scheduleContextWorkOnParentPath} from './ReactFiberNewContext';
-import {carrySuspendedHooks} from './ReactFiberPausedRender';
-import {getPermanentFiber} from './ReactFiberPermanentFiber';
 
 type Store = ReactStore<any>;
 type PendingStoreUpdate = {committed: any, lanes: Lanes};
@@ -303,20 +302,18 @@ export function entangleStoreUpdates(root: FiberRoot): void {
   }
 }
 
-// Keep the old storage through the mutation phase in case a reader skipped
-// a pending write. Only the commit knows which writes need to move.
-const releasedWrites: Array<{
-  values: WeakMap<Store, PendingStoreUpdate>,
-  storage: LaneStorage,
-}> = [];
-
-export function finishStoreCommit(): void {
-  releasedWrites.length = 0;
-}
+// The storage of a lane that this commit releases without rendering it. If a
+// reader skipped its write, then the lane that the write moves to gets it.
+let skippedLaneStorage: LaneStorage | null = null;
 
 // Runs before markRootFinished releases this root's lane storage. Another
 // root can still be using the same bit and must keep its own subscriptions.
-export function finishStoreLanes(root: FiberRoot, remaining: Lanes): void {
+export function finishStoreLanes(
+  root: FiberRoot,
+  remaining: Lanes,
+  rendered: Lanes,
+): void {
+  skippedLaneStorage = null;
   let released = root.pendingLanes & ~remaining;
   const state = roots.get(root);
   if (state !== undefined) {
@@ -325,13 +322,6 @@ export function finishStoreLanes(root: FiberRoot, remaining: Lanes): void {
     }
     state.pending.forEach((entry, lane) => {
       if ((lane & remaining) === NoLanes) {
-        if (enableSuspendedMemoReuse) {
-          const storage = peekLaneStorage(pickArbitraryLaneIndex(lane));
-          const values = entry.values;
-          if (storage !== null && values !== null) {
-            releasedWrites.push({values, storage});
-          }
-        }
         state.pending.delete(lane);
         entry.owner = null;
         entry.values = null;
@@ -344,6 +334,9 @@ export function finishStoreLanes(root: FiberRoot, remaining: Lanes): void {
     released &= ~lane;
     const storage = peekLaneStorage(index);
     if (storage === null) continue;
+    if (enableSuspendedMemoReuse && (lane & rendered) === NoLanes) {
+      skippedLaneStorage = storage;
+    }
     const observed: Array<Store> | void = storage.get(root);
     if (observed !== undefined) {
       storage.delete(root);
@@ -513,7 +506,7 @@ function subscribe(
   prev: Reads | null,
 ): void {
   if (!includesStore(prev, store)) {
-    getSubscription(store, root).readers.add(getPermanentFiber(fiber));
+    getSubscription(store, root).readers.add(fiber);
   }
 }
 
@@ -573,11 +566,8 @@ export function commitStoreReads(
         addPendingWrite(getRootStores(root), store, value, lane);
         enqueueConcurrentStoreUpdate(root, finished, lane);
         scheduleUpdateOnFiber(root, finished, lane);
-        if (enableSuspendedMemoReuse) {
-          for (let j = 0; j < releasedWrites.length; j++) {
-            const {values, storage} = releasedWrites[j];
-            if (values.has(store)) carrySuspendedHooks(storage, root, lane);
-          }
+        if (skippedLaneStorage !== null) {
+          setLaneStorage(pickArbitraryLaneIndex(lane), skippedLaneStorage);
         }
       }
     }

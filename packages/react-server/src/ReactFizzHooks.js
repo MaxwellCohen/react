@@ -28,7 +28,6 @@ import type {TransitionStatus} from './ReactFizzConfig';
 import {readContext as readContextImpl} from './ReactFizzNewContext';
 import {getTreeId} from './ReactFizzTreeContext';
 import {
-  SuspenseException,
   createThenableState,
   trackUsedThenable,
   readPreviousThenable,
@@ -306,14 +305,11 @@ export function prepareToUseHooks(
   actionStateMatchingIndex = -1;
   thenableIndexCounter = 0;
   thenableState = prevThenableState;
-  const saved =
-    enableSuspendedMemoReuse && prevThenableState !== null
-      ? (prevThenableState as any)._hooks
-      : undefined;
-  if (saved !== undefined) {
-    (prevThenableState as any)._hooks = undefined;
-    currentlyRenderingComponent = saved[0];
-    firstWorkInProgressHook = saved[1];
+  if (enableSuspendedMemoReuse && prevThenableState !== null) {
+    // Continue with the hooks that it had when it suspended.
+    [currentlyRenderingComponent, firstWorkInProgressHook] = (
+      prevThenableState as any
+    )._hooks;
   }
 }
 
@@ -355,23 +351,9 @@ export function finishHooks(
   return children;
 }
 
-export function resetHooksAfterThrow(thrownValue: mixed): null | ThenableState {
-  let state = thrownValue === SuspenseException ? thenableState : null;
-  if (
-    enableSuspendedMemoReuse &&
-    currentlyRenderingComponent !== null &&
-    firstWorkInProgressHook !== null
-  ) {
-    if (state === null) {
-      state = createThenableState();
-    }
-    (state as any)._hooks = [
-      currentlyRenderingComponent,
-      firstWorkInProgressHook,
-    ];
-  }
+export function getThenableStateAfterSuspending(): null | ThenableState {
+  const state = thenableState;
   thenableState = null;
-  resetHooksState();
   return state;
 }
 
@@ -906,6 +888,12 @@ export function unwrapThenable<T>(thenable: Thenable<T>): T {
   if (thenableState === null) {
     thenableState = createThenableState();
   }
+  if (enableSuspendedMemoReuse) {
+    (thenableState as any)._hooks = [
+      currentlyRenderingComponent,
+      firstWorkInProgressHook,
+    ];
+  }
   return trackUsedThenable(thenableState, thenable, index);
 }
 
@@ -920,18 +908,16 @@ export function readPreviousThenableFromState<T>(): T | void {
 
 function useMemoCache(size: number): Array<mixed> {
   const hook = enableSuspendedMemoReuse ? createWorkInProgressHook() : null;
-  if (
-    hook !== null &&
-    hook.memoizedState !== null &&
-    hook.memoizedState.length === size
-  ) {
+  if (hook !== null && hook.memoizedState !== null) {
     return hook.memoizedState;
   }
   const data = new Array<any>(size);
   for (let i = 0; i < size; i++) {
     data[i] = REACT_MEMO_CACHE_SENTINEL;
   }
-  if (hook !== null) hook.memoizedState = data;
+  if (hook !== null) {
+    hook.memoizedState = data;
+  }
   return data;
 }
 

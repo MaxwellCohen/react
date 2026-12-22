@@ -189,38 +189,6 @@ describe('ReactSuspendedMemoReuse', () => {
     expect(root).toMatchRenderedOutput('Hello');
   });
 
-  // TODO: Remove this test when throwing a promise to suspend is no longer
-  // supported (it's deprecated in favor of `use`).
-  // @gate enableSuspendedMemoReuse
-  it('reuses a useMemo promise that a component throws directly', async () => {
-    let resolve;
-    let done = false;
-    function Child() {
-      const promise = useMemo(() => {
-        Scheduler.log('Create promise');
-        return new Promise(r => {
-          resolve = () => {
-            done = true;
-            r();
-          };
-        });
-      }, []);
-      if (!done) {
-        throw promise;
-      }
-      return <Text text="Hello" />;
-    }
-    const root = ReactNoop.createRoot();
-    await act(() => root.render(boundary(<Child />)));
-    assertLog(['Create promise', 'Loading...']);
-    expect(root).toMatchRenderedOutput('Loading...');
-
-    await act(() => resolve());
-    // The retry finds the promise of the attempt that threw it.
-    assertLog(['Hello']);
-    expect(root).toMatchRenderedOutput('Hello');
-  });
-
   // @gate enableSuspendedMemoReuse
   it('reuses a useMemo promise when a Transition mounts without a boundary', async () => {
     const root = ReactNoop.createRoot();
@@ -951,6 +919,95 @@ describe('ReactSuspendedMemoReuse', () => {
       assertLog(['B']);
       expect(root).toMatchRenderedOutput('Count 1B');
     });
+
+    // @gate enableSuspendedMemoReuse
+    it(`${name}: newer Transitions do not request again what an earlier one is waiting for`, async () => {
+      let setText;
+      let setCount;
+      function App() {
+        const [text, _setText] = useState('A');
+        const [count, _setCount] = useState(0);
+        setText = _setText;
+        setCount = _setCount;
+        return (
+          <>
+            {'Count ' + count}
+            {boundary(<Row text={text} />)}
+          </>
+        );
+      }
+
+      const root = ReactNoop.createRoot();
+      await act(() => root.render(<App />));
+      assertLog(['Async text requested [A]', 'Loading...']);
+      await act(() => resolveTextRequests('A'));
+      assertLog(['A']);
+
+      await act(() => startTransition(() => setText('B')));
+      assertLog(['Async text requested [B]', 'Loading...']);
+      for (let i = 1; i <= 3; i++) {
+        // Each one gets its own lane and entangles with the ones before it.
+        await act(() =>
+          startTransition(() => {
+            setText('B');
+            setCount(i);
+          }),
+        );
+        assertLog(['Loading...']);
+        expect(root).toMatchRenderedOutput('Count 0A');
+      }
+      // New data still makes a new request.
+      await act(() => startTransition(() => setText('C')));
+      assertLog(['Async text requested [C]', 'Loading...']);
+
+      await act(() => resolveTextRequests('C'));
+      assertLog(['C']);
+      expect(root).toMatchRenderedOutput('Count 3C');
+    });
+
+    // @gate enableSuspendedMemoReuse
+    it(`${name}: entangled Transitions that wait on data keep their promise when an urgent update restarts them`, async () => {
+      let setText;
+      let setUrgent;
+      function App() {
+        const [text, _setText] = useState('A');
+        setText = _setText;
+        return <Row text={text} />;
+      }
+      function Urgent() {
+        const [count, setCount] = useState(0);
+        setUrgent = setCount;
+        return <Text text={'Urgent ' + count} />;
+      }
+
+      const root = ReactNoop.createRoot();
+      await act(() =>
+        root.render(
+          <>
+            <Urgent />
+            {boundary(<App />)}
+          </>,
+        ),
+      );
+      assertLog(['Urgent 0', 'Async text requested [A]', 'Loading...']);
+      await act(() => resolveTextRequests('A'));
+      assertLog(['A']);
+
+      await act(async () => {
+        startTransition(() => setText('X'));
+        await null;
+        startTransition(() => setText('B'));
+        await waitFor(['Async text requested [B]']);
+        ReactNoop.flushSync(() => setUrgent(1));
+        assertLog(['Urgent 1']);
+      });
+      // The restarted render does not request B again.
+      assertLog(['Loading...']);
+
+      await act(() => resolveTextRequests('B'));
+      assertLog(['B']);
+      expect(root).toMatchRenderedOutput('Urgent 1B');
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -1409,7 +1466,7 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: going back to the committed state while a sibling is still loading does not compute it again', async () => {
+  it('compiled: settles after going back to the committed state while another prop changed', async () => {
     let setId;
     let setSibling;
     let setTick;
@@ -1463,20 +1520,23 @@ describe('ReactSuspendedMemoReuse', () => {
       'Async text requested [Q]',
     ]);
 
-    // App goes back to the committed state, but the sibling keeps the
-    // boundary suspended, so that render does not commit.
+    // App has the state of what's committed and the prop of what suspended. The
+    // compiler's cache doesn't say which of them a value is from, so it's from
+    // what suspended. That's one more request, and `useMemo` doesn't make it.
     await act(() => setId(0));
-    assertLog(['id0', 'id0']);
+    assertLog(['Async text requested [id0]']);
     expect(root).toMatchRenderedOutput('Loading...');
 
-    // The next attempt must not take the cache of the render that had id 1.
-    await act(() => resolveTextRequests('Q'));
+    await act(() => {
+      resolveTextRequests('Q');
+      resolveTextRequests('id0');
+    });
     assertLog(['id0', 'Q']);
     expect(root).toMatchRenderedOutput('id0Q');
   });
 
   // @gate enableSuspendedMemoReuse && !enableNoCloningMemoCache
-  it('compiled: an urgent render does not take the cache of a Transition that suspended inside a fallback', async () => {
+  it('compiled: a Transition that suspended inside a fallback keeps its request after an urgent render', async () => {
     let setId;
     let setSibling;
     let setOutside;
@@ -1536,15 +1596,9 @@ describe('ReactSuspendedMemoReuse', () => {
 
     // An urgent render skips the Transition, so App has the committed state.
     await act(() => setTick(1));
-    // There is no request for id0. The Transition then renders again, and
-    // makes its own request again because the state it saw was rendered over.
-    assertLog([
-      'id0',
-      'Loading...',
-      'Async text requested [id1]',
-      'id0',
-      'Async text requested [id1]',
-    ]);
+    // The request for id0 is because the tick changed too. The Transition then
+    // renders again without another request.
+    assertLog(['id0', 'Loading...', 'Async text requested [id0]']);
 
     await act(() => {
       resolveTextRequests('id1');
@@ -2442,10 +2496,12 @@ describe('ReactSuspendedMemoReuse', () => {
     assertLog(['Async text requested [A]', 'Loading...']);
 
     await act(() => id.set('B'));
-    assertLog(['Async text requested [B]']);
+    assertLog([]);
 
     await act(() => resolveTextRequests('A'));
-    assertLog([]);
+    // It shows the value from before the write first, as it's still pending.
+    assertLog(['A', 'Async text requested [B]', 'Loading...']);
+    expect(root).toMatchRenderedOutput('A');
     await act(() => resolveTextRequests('B'));
     assertLog(['B']);
     expect(root).toMatchRenderedOutput('B');
@@ -2577,7 +2633,7 @@ describe('ReactSuspendedMemoReuse', () => {
   });
 
   // @gate enableSuspendedMemoReuse && enableStore
-  it('does not show a stale store value when a Transition retries after the store changed', async () => {
+  it('ends with the latest store value when a Transition retries after the store changed', async () => {
     const id = React.unstable_createStore('A');
     function Reader() {
       return <AsyncText text={use(id)} />;
@@ -2591,10 +2647,10 @@ describe('ReactSuspendedMemoReuse', () => {
     expect(root).toMatchRenderedOutput('Shell');
 
     await act(() => id.set('B'));
-    assertLog(['Async text requested [B]']);
-    await act(() => resolveTextRequests('A'));
     assertLog([]);
-    expect(root).toMatchRenderedOutput('Shell');
+    await act(() => resolveTextRequests('A'));
+    assertLog(['A', 'Async text requested [B]']);
+    expect(root).toMatchRenderedOutput('A');
     await act(() => resolveTextRequests('B'));
     assertLog(['B']);
     expect(root).toMatchRenderedOutput('B');
@@ -2649,6 +2705,7 @@ describe('ReactSuspendedMemoReuse', () => {
       peekLaneStorage,
       pickArbitraryLaneIndex,
     } = require('../ReactFiberLane');
+    const {getPermanentFiber} = require('../ReactFiberPermanentFiber');
     const fiberRoot = root._fiberRoot;
     let app = fiberRoot.current;
     while (app.type !== App) app = app.child;
@@ -2656,13 +2713,164 @@ describe('ReactSuspendedMemoReuse', () => {
       await act(() => startTransition(() => setId(i)));
       assertLog([`Async text requested [${i}]`, 'Loading...']);
       const index = pickArbitraryLaneIndex(fiberRoot.pendingLanes);
-      expect(
-        peekLaneStorage(index).get(fiberRoot.current).hooks.get(app).hooks,
-      ).not.toBeNull();
+      const position = peekLaneStorage(index).get(getPermanentFiber(app));
+      expect(position.attempts.length).toBe(1);
       await act(() => resolveTextRequests(String(i)));
       assertLog([String(i)]);
       expect(peekLaneStorage(index)).toBeNull();
       expect(fiberRoot.pausedRenders).toBeNull();
     }
+  });
+
+  describe('a mount that suspended', () => {
+    function deferred() {
+      let resolve;
+      const p = new Promise(r => (resolve = r));
+      p.go = resolve;
+      return p;
+    }
+    // Each hook is used before the component suspends, and its setter was
+    // captured in the first attempt.
+    const cases = {
+      useState: () => {
+        const [s, set] = useState('init');
+        return [s, useMemo(() => () => set('done'), [])];
+      },
+      useReducer: () => {
+        const [s, d] = React.useReducer((a, b) => b, 'init');
+        return [s, useMemo(() => () => d('done'), [])];
+      },
+      useTransition: () => {
+        const [s, set] = useState('init');
+        const [p, start] = React.useTransition();
+        return [
+          s + (p ? ' pending' : ''),
+          useMemo(() => () => start(() => set('done')), []),
+        ];
+      },
+      useTransitionAsync: () => {
+        const [p, start] = React.useTransition();
+        return [
+          'x' + (p ? ' pending' : ''),
+          useMemo(() => () => start(() => new Promise(() => {})), []),
+        ];
+      },
+      useActionState: () => {
+        const [s, run, p] = React.useActionState(async () => 'done', 'init');
+        return [
+          s + (p ? ' pending' : ''),
+          useMemo(() => () => startTransition(() => run()), []),
+        ];
+      },
+      useOptimistic: () => {
+        const [s, set] = React.useOptimistic('init');
+        return [
+          s,
+          useMemo(
+            () => () =>
+              startTransition(async () => {
+                set('done');
+                await new Promise(() => {});
+              }),
+            [],
+          ),
+        ];
+      },
+    };
+    const expected = {
+      useTransitionAsync: 'x pending',
+    };
+    Object.keys(cases).forEach(name => {
+      // @gate enableSuspendedMemoReuse
+      it('continues from ' + name, async () => {
+        const hook = cases[name];
+        const requests = [];
+        const effects = [];
+        let first = null;
+        const setters = new Set();
+        function App() {
+          const [state, run] = hook();
+          setters.add(run);
+          if (first === null) first = run;
+          React.useEffect(() => {
+            effects.push('mount');
+            return () => effects.push('unmount');
+          }, []);
+          const promise = useMemo(() => {
+            const p = deferred();
+            requests.push(p);
+            return p;
+          }, []);
+          use(promise);
+          const [after] = useState('after');
+          React.useLayoutEffect(() => {
+            effects.push('layout');
+          }, []);
+          return state + ' ' + after;
+        }
+        const root = ReactNoop.createRoot();
+        await act(() =>
+          root.render(
+            <Suspense fallback="loading">
+              <App />
+            </Suspense>,
+          ),
+        );
+        expect(root).toMatchRenderedOutput('loading');
+        expect(requests.length).toBe(1);
+        await act(() => requests[0].go());
+        expect(requests.length).toBe(1);
+        expect(root).toMatchRenderedOutput(
+          (name === 'useTransitionAsync' ? 'x' : 'init') + ' after',
+        );
+        expect(effects).toEqual(['layout', 'mount']);
+        await act(() => first());
+        expect(root).toMatchRenderedOutput(
+          (expected[name] || 'done') + ' after',
+        );
+        expect(setters.size).toBe(1);
+        expect(effects).toEqual(['layout', 'mount']);
+      });
+    });
+    // @gate enableSuspendedMemoReuse
+    it('continues from useSyncExternalStore, useDeferredValue and useId', async () => {
+      let value = 'init';
+      const subs = new Set();
+      const requests = [];
+      function App() {
+        const v = React.useSyncExternalStore(
+          cb => {
+            subs.add(cb);
+            return () => subs.delete(cb);
+          },
+          () => value,
+        );
+        const dv = React.useDeferredValue(v);
+        const id = React.useId();
+        const promise = useMemo(() => {
+          const p = deferred();
+          requests.push(p);
+          return p;
+        }, []);
+        use(promise);
+        return v + dv + (id === React.useMemo(() => id, []));
+      }
+      const root = ReactNoop.createRoot();
+      await act(() =>
+        root.render(
+          <Suspense fallback="loading">
+            <App />
+          </Suspense>,
+        ),
+      );
+      value = 'late';
+      await act(() => requests[0].go());
+      expect(root).toMatchRenderedOutput('latelatetrue');
+      expect(requests.length).toBe(1);
+      expect(subs.size).toBe(1);
+      value = 'x';
+      await act(() => subs.forEach(cb => cb()));
+      expect(root).toMatchRenderedOutput('xxtrue');
+    });
   });
 });

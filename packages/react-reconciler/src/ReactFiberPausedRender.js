@@ -8,22 +8,12 @@
  */
 
 import type {ReactContext, Thenable} from 'shared/ReactTypes';
-import type {
-  Fiber,
-  FiberRoot,
-  LaneStorage,
-  MemoCache,
-  HookType,
-} from './ReactInternalTypes';
-import type {FunctionComponentUpdateQueue, Hook} from './ReactFiberHooks';
-import type {Flags} from './ReactFiberFlags';
-import type {HeldLaneStorage} from './ReactFiberLaneStorage';
+import type {Fiber, FiberRoot} from './ReactInternalTypes';
+import type {FunctionComponentUpdateQueue} from './ReactFiberHooks';
 import type {Lane, Lanes} from './ReactFiberLane';
 
 import {
   enablePermanentTree,
-  enableSuspendedMemoReuse,
-  enableStore,
   enableProfilerTimer,
   enableResumingInterruptedRenders,
 } from 'shared/ReactFeatureFlags';
@@ -65,18 +55,9 @@ import {
   PlacementDEV,
   ScheduleRetry,
   ShouldCapture,
-  StaticMask,
-  MountLayoutDev,
-  MountPassiveDev,
 } from './ReactFiberFlags';
 import {
   DeferredLane,
-  OffscreenLane,
-  RetryLanes,
-  includesOnlyTransitions,
-  pickArbitraryLaneIndex,
-  getLanesWithStorage,
-  getLaneStorage,
   NoLane,
   NoLanes,
   includesDeferredWork,
@@ -106,10 +87,6 @@ import {
   SuspenseComponent,
   SuspenseListComponent,
 } from './ReactWorkTags';
-import {
-  getHeldLaneStorageInRender,
-  getLaneStorageOfPosition,
-} from './ReactFiberLaneStorage';
 import {getRetryWakeables} from './ReactFiberSuspenseComponent';
 
 // When an update interrupts a render, the unfinished tree is kept, and the
@@ -166,8 +143,8 @@ export type PausedRender = {
   // What was mounting in boundaries that show their fallback instead, since the
   // last pause.
   behindFallback: Map<Fiber, Fiber>,
-  // Hooks and compiler caches of components that have to begin again.
-  hooks: HookSnapshots,
+  // What the React Compiler had memoized in components that have to begin again.
+  memoCaches: Map<Fiber, Array<Array<any>>>,
   // Whether something threw an error, or something changed that isn't tracked.
   mustStartOver: boolean,
 };
@@ -254,7 +231,7 @@ export function getAttempt(): PausedRender {
       changedContexts: new Set(),
       didReadStore: false,
       behindFallback: new Map(),
-      hooks: new WeakMap(),
+      memoCaches: new Map(),
       mustStartOver: false,
     };
   }
@@ -414,29 +391,13 @@ function isTransitionAwareForm(fiber: Fiber): boolean {
 
 // Called when a node throws. It has to begin again to find out whether it still
 // does.
-export function markThrew(
-  workInProgress: Fiber,
-  didSuspend: boolean,
-  renderLanes: Lanes,
-): void {
+export function markThrew(workInProgress: Fiber, didSuspend: boolean): void {
   if (enableResumingInterruptedRenders) {
     const currentAttempt = getAttempt();
     currentAttempt.notStarted.add(workInProgress);
     if (!didSuspend) {
       currentAttempt.mustStartOver = true;
-    } else if (enableSuspendedMemoReuse) {
-      saveSuspendedHooks(currentAttempt, workInProgress, renderLanes);
     }
-  }
-}
-
-// Called when a render restarts while a unit of work waits on data in place.
-export function saveSuspendedUnitOfWork(
-  workInProgress: Fiber,
-  renderLanes: Lanes,
-): void {
-  if (enableResumingInterruptedRenders && enableSuspendedMemoReuse) {
-    saveSuspendedHooks(getAttempt(), workInProgress, renderLanes);
   }
 }
 
@@ -730,13 +691,6 @@ export function markDehydratedBoundary(workInProgress: Fiber): void {
   }
 }
 
-// The cache in a render lane may shadow a different entry held by the
-// boundary. A retry after a fallback must consult the boundary's cache.
-const laneStorageReaders: WeakSet<Fiber> = new WeakSet();
-export function markReadFromLaneStorage(fiber: Fiber): void {
-  laneStorageReaders.add(fiber);
-}
-
 // Called when a component reads from an external store.
 export function markDidReadStore(): void {
   if (enableResumingInterruptedRenders) {
@@ -764,7 +718,7 @@ function markOutdatedReadsInTree(
   const nodes = [tree];
   while (nodes.length > 0) {
     const node: Fiber = nodes.pop() as any;
-    if (readsChangedContext(node, changedContexts) || needsStoreRecheck(node)) {
+    if (readsChangedContext(node, changedContexts) || readsChangedStore(node)) {
       markChanged(root, node);
     }
     if (includeShared) {
@@ -798,6 +752,10 @@ function readsChangedContext(
   return false;
 }
 
+function getKeyOrIndex(child: Fiber): string | number {
+  return typeof child.key === 'string' ? child.key : child.index;
+}
+
 function wasHiddenSince(root: FiberRoot, fiber: Fiber, since: number): boolean {
   const current = fiber.alternate;
   if (
@@ -809,36 +767,6 @@ function wasHiddenSince(root: FiberRoot, fiber: Fiber, since: number): boolean {
   }
   const changes = root.changedNodes.get(getPermanentFiber(fiber));
   return changes !== undefined && changes.self > since;
-}
-
-// A store read depends on the lanes and any overlapping writes, even if the
-// latest value is unchanged, so a resumed render checks it again.
-function needsStoreRecheck(fiber: Fiber): boolean {
-  if (
-    enableStore &&
-    (fiber.tag === FunctionComponent ||
-      fiber.tag === ForwardRef ||
-      fiber.tag === SimpleMemoComponent)
-  ) {
-    const updateQueue: FunctionComponentUpdateQueue | null =
-      fiber.updateQueue as any;
-    if (updateQueue !== null && updateQueue.storeReads != null) {
-      return true;
-    }
-  }
-  return readsChangedStore(fiber);
-}
-
-// Paused subtrees and suspended hooks must agree on a mounting child's
-// identity. Keep optimistic keys separate from unkeyed children, as in
-// mapRemainingChildren.
-function getKeyOrIndex(child: Fiber): string | number {
-  const key = child.key;
-  return key === null
-    ? child.index
-    : typeof key === 'string'
-      ? key
-      : -child.index - 1;
 }
 
 // Called before a kept node begins again. If it's going to be another fiber,
@@ -1089,9 +1017,8 @@ function continueBehindFallback(boundary: Fiber, parent: Fiber): void {
     if (
       hasNewData ||
       kept.notStarted.has(node) ||
-      laneStorageReaders.has(node) ||
       hasDifferentContext(node) ||
-      needsStoreRecheck(node)
+      readsChangedStore(node)
     ) {
       notStarted.add(node);
       markParentsIncomplete(incomplete, node, kept.firstChild.return);
@@ -1263,341 +1190,39 @@ function markRenderedNow(
   }
 }
 
-type HookSnapshots = WeakMap<Fiber, PausedHooks | null>;
-type PausedHooks = {
-  hooks: Hook | null,
-  memoCache: MemoCache | null,
-  updateLanes: Lanes,
-  pendingProps: any,
-  committedProps: any,
-  flags: Flags,
-  hookTypes: ?Array<HookType>,
-  pass: number,
-  type: mixed,
-  // Snapshots of children by key or index. A boundary's primary and fallback
-  // children share an index, so others of a different type follow in a list.
-  children: Map<string | number, PausedHooks> | null,
-  other: PausedHooks | null,
-  // Snapshots this one replaced that were rendered for other update lanes or
-  // props, since a memo cache is only reused by a render that matches it.
-  replaced: PausedHooks | null,
-  renderedProps: any,
-};
-
-function canHaveHooks(fiber: Fiber): boolean {
-  return (
-    fiber.tag === FunctionComponent ||
-    fiber.tag === ForwardRef ||
-    fiber.tag === SimpleMemoComponent
-  );
-}
-
-function snapshot(fiber: Fiber, renderLanes: Lanes): PausedHooks {
-  const isFunction = canHaveHooks(fiber);
-  const queue: FunctionComponentUpdateQueue | null = isFunction
-    ? (fiber.updateQueue as any)
-    : null;
-  const current =
-    queue !== null && queue.memoCache !== null ? fiber.alternate : null;
-  return {
-    hooks: isFunction ? fiber.memoizedState : null,
-    memoCache: queue === null ? null : queue.memoCache,
-    updateLanes: getUpdateLanes(renderLanes),
-    pendingProps: current === null ? null : fiber.pendingProps,
-    committedProps: current === null ? null : current.memoizedProps,
-    flags: fiber.flags & (StaticMask | MountLayoutDev | MountPassiveDev),
-    hookTypes: __DEV__ ? fiber._debugHookTypes : null,
-    pass: lastRenderId,
-    type: fiber.elementType ?? fiber.tag,
-    children: null,
-    other: null,
-    replaced: null,
-    renderedProps: fiber.pendingProps,
-  };
-}
-
-// Completed work stays on the paused tree. For components that need to
-// restart, preserve the hooks before beginAgain resets the temporary fiber.
-// A mount gets new state and refs, and the compiler doesn't compare those, so
-// its cache could call old ones. Suspended mounts restore their hooks with
-// the cache through findSuspendedRender instead.
-export function keepMemoCache(fiber: Fiber, renderLanes: Lanes): void {
-  const render = resumedRender;
-  const current = fiber.alternate;
+// Called before a component begins again. What it memoized is still right for the
+// same inputs, and it checks those.
+export function keepMemoCache(workInProgress: Fiber): void {
   if (
-    render !== null &&
-    canHaveHooks(fiber) &&
-    fiber.updateQueue !== null &&
+    resumedRender === null ||
+    (workInProgress.tag !== FunctionComponent &&
+      workInProgress.tag !== ForwardRef &&
+      workInProgress.tag !== SimpleMemoComponent)
+  ) {
+    return;
+  }
+  const updateQueue: FunctionComponentUpdateQueue | null =
+    workInProgress.updateQueue as any;
+  const current = workInProgress.alternate;
+  if (
+    updateQueue !== null &&
+    updateQueue.memoCache != null &&
+    // If it was mounting, it gets new state and refs. What's memoized can still
+    // use the old ones, because the compiler doesn't compare those.
     current !== null &&
     // Otherwise it's from the current fiber, because it hasn't rendered yet.
-    fiber.updateQueue !== current.updateQueue
+    current.updateQueue !== updateQueue
   ) {
-    const saved = snapshot(fiber, renderLanes);
-    if (saved.memoCache !== null) render.hooks.set(fiber, saved);
+    resumedRender.memoCaches.set(workInProgress, updateQueue.memoCache.data);
   }
 }
 
-// A store can reschedule a skipped write after releasing its lane. Move the
-// root's index so a child of the store reader can also reuse its work.
-export function carrySuspendedHooks(
-  from: LaneStorage,
-  root: FiberRoot,
-  lane: Lane,
-): void {
-  const key = getPermanentFiber(root.current);
-  const index = from.get(key);
-  if (index !== undefined) {
-    getLaneStorage(pickArbitraryLaneIndex(lane)).set(key, {
-      hooks: index.hooks,
-      carried: lane,
-    });
-  }
-}
-
-// A fallback commit can outlive the paused tree. Index the same snapshots
-// in its lane storage so that a retry can still reach them. A parent can
-// create a promise that a child reads, so save the path up to the first
-// ancestor already visited in this render.
-function saveSuspendedHooks(
-  render: PausedRender,
-  source: Fiber,
-  renderLanes: Lanes,
-): void {
-  const storages = getLaneStorageOfPosition();
-  if (storages === null || currentRoot === null) return;
-  const key = getPermanentFiber(currentRoot.current);
-  let child: Fiber | null = null;
-  let below: PausedHooks | null = null;
-  for (let f: Fiber | null = source; f !== null; f = f.return) {
-    const permanent = getPermanentFiber(f);
-    // A sibling that suspended earlier in this pass already saved the path.
-    const inPass = render.hooks.get(permanent);
-    const previous =
-      inPass != null && inPass.pass === lastRenderId
-        ? inPass
-        : findSnapshot(storages, key, permanent);
-    const seen =
-      previous !== null && previous.pass === lastRenderId && f !== source;
-    let saved;
-    if (seen && previous !== null) {
-      saved = previous;
-    } else {
-      saved = snapshot(f, renderLanes);
-      if (previous !== null) {
-        saved.children = previous.children;
-        if (previous.pass !== lastRenderId && previous.type === saved.type) {
-          keepReplacedMemos(saved.hooks, previous.hooks);
-          if (saved.memoCache !== null) {
-            keepReplacedSnapshots(saved, previous);
-          }
-        }
-      }
-    }
-    if (child !== null && child.alternate === null && below !== null) {
-      let children = saved.children;
-      if (children === null) children = saved.children = new Map();
-      const position = getKeyOrIndex(child);
-      let last = below;
-      for (
-        let n: PausedHooks | null | void = children.get(position);
-        n != null;
-        n = n.other
-      ) {
-        if (n.type !== below.type) {
-          last.other = n;
-          last = n;
-        }
-      }
-      last.other = null;
-      children.set(position, below);
-    }
-    render.hooks.set(permanent, saved);
-    for (let s: HeldLaneStorage | null = storages; s !== null; s = s.next) {
-      const index = s.storage.get(key);
-      if (index === undefined) {
-        s.storage.set(key, {hooks: render.hooks, carried: NoLane});
-      } else if (index.hooks !== render.hooks) {
-        index.hooks.set(permanent, saved);
-      }
-    }
-    if (seen) break;
-    below = saved;
-    child = f;
-  }
-}
-
-// An urgent update or a retry of the committed props and a newer Transition
-// can both render a fiber that is waiting behind a fallback, and each replaces
-// the other's snapshot. Keep the replaced memo value as the earlier entry readMemo
-// checks, so each render still finds a value whose deps match its own.
-function keepReplacedMemos(hook: Hook | null, replaced: Hook | null): void {
-  while (hook !== null && replaced !== null) {
-    if (
-      hook.queue === null &&
-      replaced.queue === null &&
-      hook.baseState === null &&
-      isMemoEntry(hook.memoizedState) &&
-      isMemoEntry(replaced.memoizedState) &&
-      hook.memoizedState !== replaced.memoizedState
-    ) {
-      hook.baseState = replaced.memoizedState;
-    }
-    hook = hook.next;
-    replaced = replaced.next;
-  }
-}
-
-// Keep one snapshot per set of update lanes and props, newest first, so a
-// render for any of them can still find the memo cache it rendered with.
-const MAX_REPLACED = 3;
-function keepReplacedSnapshots(
-  saved: PausedHooks,
-  previous: PausedHooks,
-): void {
-  let last = saved;
-  let count = 0;
-  for (
-    let other: PausedHooks | null = previous;
-    other !== null && count < MAX_REPLACED;
-    other = other.replaced
-  ) {
-    if (
-      other.memoCache !== null &&
-      (other.updateLanes !== saved.updateLanes ||
-        !shallowEqual(other.renderedProps, saved.renderedProps))
-    ) {
-      last.replaced = other;
-      last = other;
-      count++;
-    }
-  }
-  last.replaced = null;
-}
-
-function isMemoEntry(state: mixed): boolean {
-  return Array.isArray(state) && state.length === 2 && Array.isArray(state[1]);
-}
-
-// New mounts, including a boundary's primary children, may have been
-// recreated. Resolve their position once, starting at a known ancestor.
-function lookup(storage: HookSnapshots, fiber: Fiber): PausedHooks | null {
-  let node = fiber;
-  let saved: PausedHooks | null | void = storage.get(node);
-  if (saved !== undefined) return saved;
-  const path: Array<Fiber> = [];
-  let parent = node.return;
-  while (saved === undefined && parent !== null) {
-    path.push(node);
-    node = getPermanentFiber(parent);
-    parent = node.return;
-    saved = storage.get(node);
-  }
-  for (let i = path.length - 1; i >= 0; i--) {
-    const child = path[i];
-    const type = child.elementType ?? child.tag;
-    let n: PausedHooks | null | void =
-      saved != null && saved.children !== null
-        ? saved.children.get(getKeyOrIndex(child))
-        : undefined;
-    while (n != null && n.type !== type) n = n.other;
-    saved = n ?? null;
-    storage.set(child, saved);
-  }
-  return saved ?? null;
-}
-
-function findSnapshot(
-  storages: HeldLaneStorage | null,
-  key: Fiber,
-  fiber: Fiber,
-): PausedHooks | null {
-  for (let s: HeldLaneStorage | null = storages; s !== null; s = s.next) {
-    const index = s.storage.get(key);
-    if (index !== undefined) {
-      const saved = lookup(index.hooks, fiber);
-      if (saved !== null) {
-        return index.carried === NoLane
-          ? saved
-          : {...saved, updateLanes: index.carried};
-      }
-    }
-  }
-  return null;
-}
-
-export function findSuspendedRender(
-  fiber: Fiber,
-  renderLanes: Lanes,
-): PausedHooks | null {
-  const lanes = renderLanes & getLanesWithStorage();
-  const root = currentRoot;
-  if (
-    root === null ||
-    (lanes === NoLanes && getHeldLaneStorageInRender() === null)
-  ) {
-    return null;
-  }
-  return findSnapshot(
-    getLaneStorageOfPosition(lanes),
-    getPermanentFiber(root.current),
-    getPermanentFiber(fiber),
-  );
-}
-
-export function discardKeptMemoCache(fiber: Fiber): void {
-  if (resumedRender !== null) resumedRender.hooks.delete(fiber);
-}
-
-export function getKeptMemoCache(fiber: Fiber): Array<Array<any>> | void {
-  const saved = resumedRender !== null ? resumedRender.hooks.get(fiber) : null;
-  return saved != null && saved.memoCache !== null
-    ? saved.memoCache.data
+export function getKeptMemoCache(
+  workInProgress: Fiber,
+): Array<Array<any>> | void {
+  return resumedRender !== null
+    ? resumedRender.memoCaches.get(workInProgress)
     : undefined;
-}
-
-function getUpdateLanes(renderLanes: Lanes): Lanes {
-  return removeLanes(renderLanes, RetryLanes | OffscreenLane);
-}
-
-export function canReuseMemoCache(
-  saved: PausedHooks,
-  current: Fiber | null,
-  props: any,
-  renderLanes: Lanes,
-): boolean {
-  if (current === null) return true;
-  const committed = saved.committedProps;
-  if (committed === null) return false;
-  const updateLanes = getUpdateLanes(renderLanes);
-  if (saved.updateLanes !== updateLanes) return false;
-  const pending = saved.pendingProps;
-  if (pending !== props && pending !== committed) {
-    for (const key in {...props, ...pending}) {
-      if (!is(props[key], pending[key]) && is(props[key], committed[key])) {
-        return false;
-      }
-    }
-  }
-  const resumingTransition =
-    includesOnlyTransitions(updateLanes) &&
-    includesSomeLane(current.lanes, updateLanes);
-  let hook = current.memoizedState;
-  for (
-    let prev = saved.hooks;
-    prev !== null && hook !== null;
-    prev = prev.next, hook = hook.next
-  ) {
-    const queue = hook.queue;
-    if (queue === null || queue.lastRenderedReducer == null) continue;
-    if (queue.pending !== null) return false;
-    if (!is(queue.lastRenderedState, prev.memoizedState)) {
-      const last = hook.baseQueue;
-      if (!resumingTransition || (last !== null && last.lane === NoLane)) {
-        return false;
-      }
-    }
-  }
-  return true;
 }
 
 // Called for each unit of work.

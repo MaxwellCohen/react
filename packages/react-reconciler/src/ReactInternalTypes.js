@@ -82,9 +82,6 @@ export type Dependencies = {
 export type MemoCache = {
   data: Array<Array<any>>,
   index: number,
-  // With enableSuspendedMemoReuse: the data of the other pass of a render with
-  // render phase updates.
-  earlier?: Array<Array<any>>,
 };
 
 // A Fiber is work on a Component that needs to be done or was done. There can

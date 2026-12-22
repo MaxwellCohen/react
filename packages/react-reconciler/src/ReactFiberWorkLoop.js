@@ -12,7 +12,6 @@ import {
   entangleStoreUpdates,
   prepareStoreHydration,
   finishStoreLanes,
-  finishStoreCommit,
 } from './ReactFiberStore';
 import {REACT_STRICT_MODE_TYPE} from 'shared/ReactSymbols';
 
@@ -449,13 +448,11 @@ import {
   resumedRender,
   markCaptured,
   markThrew,
-  saveSuspendedUnitOfWork,
   markUnwound,
   pauseRender,
   releasePausedRendersOnCommit,
   startRender,
   keepMemoCache,
-  markReadFromLaneStorage,
 } from './ReactFiberPausedRender';
 
 const PossiblyWeakMap = typeof WeakMap === 'function' ? WeakMap : Map;
@@ -829,10 +826,6 @@ let rootWithPassiveNestedUpdates: FiberRoot | null = null;
 
 let isRunningInsertionEffect = false;
 
-export function markClientCacheRead(): void {
-  if (workInProgress !== null) markReadFromLaneStorage(workInProgress);
-}
-
 export function getWorkInProgressRoot(): FiberRoot | null {
   return workInProgressRoot;
 }
@@ -901,9 +894,6 @@ export function interruptStoreRender(root: FiberRoot, lanes: Lanes): void {
     (lanes & workInProgressRootEntangledRenderLanes) !== NoLanes &&
     (executionContext & RenderContext) === NoContext
   ) {
-    // A replacement can change a store without changing the lane. This
-    // render must restart even when its lanes would otherwise match.
-    if (enableResumingInterruptedRenders) getAttempt().mustStartOver = true;
     prepareFreshStack(root, NoLanes);
     ensureRootIsScheduled(root);
   }
@@ -911,14 +901,6 @@ export function interruptStoreRender(root: FiberRoot, lanes: Lanes): void {
 
 export function getCommittingRoot(): FiberRoot | null {
   return pendingEffectsRoot;
-}
-
-// A new update may have arrived in a lane already included in the render.
-export function getLanesAlreadyRendering(): Lanes {
-  return removeLanes(
-    workInProgressRootEntangledRenderLanes,
-    workInProgressRootInterleavedUpdatedLanes,
-  );
 }
 
 export function getWorkInProgressRootRenderLanes(): Lanes {
@@ -2167,7 +2149,10 @@ function resetWorkInProgressStack() {
   } else {
     // Work-in-progress is in suspended state. Reset the work loop and unwind
     // both the suspended fiber and all its parents.
-    resetSuspendedWorkLoopOnUnwind(workInProgress);
+    resetSuspendedWorkLoopOnUnwind(
+      workInProgress,
+      workInProgressSuspendedReason,
+    );
     interruptedWork = workInProgress;
   }
   while (interruptedWork !== null) {
@@ -2276,17 +2261,6 @@ function pauseUncommittedRenders(root: FiberRoot): void {
     return;
   }
   const interruptedRoot = workInProgressRoot;
-  if (
-    interruptedRoot !== null &&
-    workInProgress !== null &&
-    workInProgressSuspendedReason !== NotSuspended &&
-    workInProgressSuspendedReason !== SuspendedOnError &&
-    workInProgressSuspendedReason !== SuspendedOnHydration
-  ) {
-    // The unit of work is waiting on data and never threw to its boundary.
-    // Save what it rendered so the next attempt reuses its promises.
-    saveSuspendedUnitOfWork(workInProgress, workInProgressRootRenderLanes);
-  }
   if (interruptedRoot !== null && workInProgress !== null) {
     const interrupted = getPausableRender(
       interruptedRoot,
@@ -2552,7 +2526,6 @@ function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
 
   pauseUncommittedRenders(root);
   resetWorkInProgressStack();
-  if (enableStore) entangleStoreUpdates(root);
   const resumed = startRender(
     root,
     lanes,
@@ -2597,6 +2570,7 @@ function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
   // which is currently suspended. We should be able to render the Transition
   // and Sync lane in the same batch, but at Transition priority, because the
   // Sync lane already suspended.
+  if (enableStore) entangleStoreUpdates(root);
   entangledRenderLanes = workInProgressRootEntangledRenderLanes =
     getEntangledLanes(root, lanes);
   if (enableStore) prepareStoreHydration(root, entangledRenderLanes);
@@ -2612,10 +2586,13 @@ function prepareFreshStack(root: FiberRoot, lanes: Lanes): Fiber {
   return rootWorkInProgress;
 }
 
-function resetSuspendedWorkLoopOnUnwind(fiber: Fiber) {
+function resetSuspendedWorkLoopOnUnwind(fiber: Fiber, reason: SuspendedReason) {
   // Reset module-level state that was set during the render phase.
   resetContextDependencies();
-  resetHooksOnUnwind(fiber);
+  resetHooksOnUnwind(
+    fiber,
+    reason !== SuspendedOnError && reason !== SuspendedOnDeprecatedThrowPromise,
+  );
   resetChildReconcilerOnUnwind();
 }
 
@@ -3604,12 +3581,8 @@ function throwAndUnwindWorkLoop(
   //
   // Return to the normal work loop. This will unwind the stack, and potentially
   // result in showing a fallback.
-  resetSuspendedWorkLoopOnUnwind(unitOfWork);
-  markThrew(
-    unitOfWork,
-    suspendedReason !== SuspendedOnError,
-    entangledRenderLanes,
-  );
+  resetSuspendedWorkLoopOnUnwind(unitOfWork, suspendedReason);
+  markThrew(unitOfWork, suspendedReason !== SuspendedOnError);
 
   const returnFiber = unitOfWork.return;
   try {
@@ -3734,7 +3707,7 @@ function panicOnRootError(root: FiberRoot, error: mixed) {
 
 function beginAgain(unitOfWork: Fiber): void {
   const {flags, key, stateNode: instance} = unitOfWork;
-  keepMemoCache(unitOfWork, entangledRenderLanes);
+  keepMemoCache(unitOfWork);
   resetWorkInProgress(unitOfWork, entangledRenderLanes);
   // The parent set these, and may not render again.
   unitOfWork.flags |= flags & PlacementDEV;
@@ -4198,7 +4171,7 @@ function commitRoot(
   // The root releases its finished lanes below. Hold them through layout,
   // which a View Transition may defer until after the current task.
   holdLanes(lanes);
-  if (enableStore) finishStoreLanes(root, remainingLanes);
+  if (enableStore) finishStoreLanes(root, remainingLanes, lanes);
   markRootFinished(
     root,
     lanes,
@@ -4502,8 +4475,6 @@ function flushMutationEffects(): void {
       ReactSharedInternals.T = prevTransition;
     }
   }
-
-  if (enableStore) finishStoreCommit();
 
   // The work-in-progress tree is now the current tree. This must come after
   // the mutation phase, so that the previous tree is still current during

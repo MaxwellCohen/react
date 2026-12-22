@@ -180,14 +180,12 @@ export function getHeldLaneStorageInRender(): HeldLaneStorage | null {
 
 // Eagerly allocates own lanes' storage so sibling boundaries share the same
 // WeakMap even if nothing was written before they suspended.
-export function getLaneStorageOfPosition(
-  mask: Lanes = ~NoLanes,
-): HeldLaneStorage | null {
+export function getLaneStorageOfPosition(): HeldLaneStorage | null {
   if (disableClientCache) {
     return null;
   }
   let list = heldStorageCursor.current;
-  let remaining = getOwnLanesInRender() & mask;
+  let remaining = getOwnLanesInRender();
   while (remaining !== NoLanes) {
     const index = pickArbitraryLaneIndex(remaining);
     remaining &= ~(1 << index);
