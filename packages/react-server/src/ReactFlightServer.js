@@ -6701,7 +6701,10 @@ function settleStubbedRows(request: Request, all: boolean): void {
         for (let i = 0; i < boundaries.length; i++) {
           const boundary = boundaries[i];
           if (boundary.isClientRendered()) {
-            boundary.ids.forEach(id => rendered.delete(id));
+            const ids = boundary.ids;
+            for (let j = 0; j < ids.length; j++) {
+              rendered.delete(ids[j]);
+            }
           }
         }
       }
