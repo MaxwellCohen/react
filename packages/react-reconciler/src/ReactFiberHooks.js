@@ -1091,9 +1091,9 @@ function startFromSuspendedAttempts(
 function matchPropsOfAttempts(props: any): void {
   if (suspendedAttempts !== null) {
     matchCounts = suspendedAttempts.map(() => 0);
-    for (const name in {...suspendedAttempts[0].props, ...props}) {
+    Object.keys({...suspendedAttempts[0].props, ...props}).forEach(name => {
       matchAttempts(attempt => is(attempt.props[name], props[name]));
-    }
+    });
   }
 }
 

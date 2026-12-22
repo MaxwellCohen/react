@@ -2496,12 +2496,12 @@ describe('ReactSuspendedMemoReuse', () => {
     assertLog(['Async text requested [A]', 'Loading...']);
 
     await act(() => id.set('B'));
-    assertLog([]);
+    // It doesn't wait for the old value first.
+    assertLog(['Async text requested [B]']);
 
     await act(() => resolveTextRequests('A'));
-    // It shows the value from before the write first, as it's still pending.
-    assertLog(['A', 'Async text requested [B]', 'Loading...']);
-    expect(root).toMatchRenderedOutput('A');
+    assertLog([]);
+    expect(root).toMatchRenderedOutput('Loading...');
     await act(() => resolveTextRequests('B'));
     assertLog(['B']);
     expect(root).toMatchRenderedOutput('B');
@@ -2647,10 +2647,10 @@ describe('ReactSuspendedMemoReuse', () => {
     expect(root).toMatchRenderedOutput('Shell');
 
     await act(() => id.set('B'));
-    assertLog([]);
+    assertLog(['Async text requested [B]']);
     await act(() => resolveTextRequests('A'));
-    assertLog(['A', 'Async text requested [B]']);
-    expect(root).toMatchRenderedOutput('A');
+    assertLog([]);
+    expect(root).toMatchRenderedOutput('Shell');
     await act(() => resolveTextRequests('B'));
     assertLog(['B']);
     expect(root).toMatchRenderedOutput('B');
