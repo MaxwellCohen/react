@@ -51,6 +51,7 @@ import {enqueueConcurrentStoreUpdate} from './ReactFiberConcurrentUpdates';
 import {markStateUpdateScheduled} from './ReactFiberDevToolsHook';
 import {DehydratedFragment} from './ReactWorkTags';
 import {scheduleContextWorkOnParentPath} from './ReactFiberNewContext';
+import {getPermanentFiber} from './ReactFiberPermanentFiber';
 
 type Store = ReactStore<any>;
 type PendingStoreUpdate = {committed: any, lanes: Lanes};
@@ -506,7 +507,7 @@ function subscribe(
   prev: Reads | null,
 ): void {
   if (!includesStore(prev, store)) {
-    getSubscription(store, root).readers.add(fiber);
+    getSubscription(store, root).readers.add(getPermanentFiber(fiber));
   }
 }
 

@@ -1355,6 +1355,7 @@ function useStore<T>(store: ReactStore<T>): T {
   if (reads == null) reads = componentUpdateQueue.storeReads = [];
   const value = readStore(store, root, getIsHydrating());
   reads.push(store, value);
+  markDidReadStore();
   return value;
 }
 

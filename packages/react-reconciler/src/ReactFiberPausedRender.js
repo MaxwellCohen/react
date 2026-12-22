@@ -11,11 +11,13 @@ import type {ReactContext, Thenable} from 'shared/ReactTypes';
 import type {Fiber, FiberRoot} from './ReactInternalTypes';
 import type {FunctionComponentUpdateQueue} from './ReactFiberHooks';
 import type {Lane, Lanes} from './ReactFiberLane';
+import type {SuspenseState} from './ReactFiberSuspenseComponent';
 
 import {
   enablePermanentTree,
   enableProfilerTimer,
   enableResumingInterruptedRenders,
+  enableStore,
 } from 'shared/ReactFeatureFlags';
 
 import is from 'shared/objectIs';
@@ -475,9 +477,14 @@ export function markCaptured(boundary: Fiber): void {
   }
   const {boundaries, boundariesToRestart, behindFallback} = getAttempt();
   const primaryChild = boundary.child;
+  const current = boundary.alternate;
+  const currentState: SuspenseState | null =
+    current !== null ? current.memoizedState : null;
   if (
     boundary.tag === SuspenseComponent &&
     boundary.memoizedState === null &&
+    // To hydrate, everything inside has to claim its instance again.
+    (currentState === null || currentState.dehydrated === null) &&
     primaryChild !== null &&
     primaryChild.tag === OffscreenComponent &&
     primaryChild.child !== null &&
@@ -691,7 +698,15 @@ export function markDehydratedBoundary(workInProgress: Fiber): void {
   }
 }
 
-// Called when a component reads from an external store.
+// These read from the client cache, whose entries can be gone by the time that
+// the render continues. They render again to get the current ones.
+const laneStorageReaders: WeakSet<Fiber> = new WeakSet();
+
+export function markReadFromLaneStorage(fiber: Fiber): void {
+  laneStorageReaders.add(fiber);
+}
+
+// Called when a component reads from a store.
 export function markDidReadStore(): void {
   if (enableResumingInterruptedRenders) {
     getAttempt().didReadStore = true;
@@ -718,7 +733,7 @@ function markOutdatedReadsInTree(
   const nodes = [tree];
   while (nodes.length > 0) {
     const node: Fiber = nodes.pop() as any;
-    if (readsChangedContext(node, changedContexts) || readsChangedStore(node)) {
+    if (readsChangedContext(node, changedContexts) || needsStoreRecheck(node)) {
       markChanged(root, node);
     }
     if (includeShared) {
@@ -750,6 +765,24 @@ function readsChangedContext(
     dependency = dependency.next;
   }
   return false;
+}
+
+// Whether what a component read from a store could be outdated. Which value of a
+// store with `use` is right depends on the lanes, so those always render again.
+function needsStoreRecheck(fiber: Fiber): boolean {
+  if (
+    enableStore &&
+    (fiber.tag === FunctionComponent ||
+      fiber.tag === ForwardRef ||
+      fiber.tag === SimpleMemoComponent)
+  ) {
+    const updateQueue: FunctionComponentUpdateQueue | null =
+      fiber.updateQueue as any;
+    if (updateQueue !== null && updateQueue.storeReads != null) {
+      return true;
+    }
+  }
+  return readsChangedStore(fiber);
 }
 
 function getKeyOrIndex(child: Fiber): string | number {
@@ -1017,8 +1050,9 @@ function continueBehindFallback(boundary: Fiber, parent: Fiber): void {
     if (
       hasNewData ||
       kept.notStarted.has(node) ||
+      laneStorageReaders.has(node) ||
       hasDifferentContext(node) ||
-      readsChangedStore(node)
+      needsStoreRecheck(node)
     ) {
       notStarted.add(node);
       markParentsIncomplete(incomplete, node, kept.firstChild.return);
