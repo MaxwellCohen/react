@@ -1043,8 +1043,8 @@ export function resetHooksOnUnwind(
 // what's committed.
 let suspendedAttempts: Array<SuspendedAttempt> | null = null;
 // How many of the props and states so far were the same in each of them. The
-// compiler's values are from the one with the most.
-let matchCounts: Array<number> = [];
+// compiler's values are from the one with the most. Null if there are none.
+let matchCounts: Array<number> | null = null;
 let attemptOfMemoCache: SuspendedAttempt | null = null;
 let isResumingMount: boolean = false;
 
@@ -1054,6 +1054,7 @@ function startFromSuspendedAttempts(
 ): void {
   const attempts = getSuspendedAttempts(workInProgress);
   suspendedAttempts = null;
+  matchCounts = null;
   attemptOfMemoCache = null;
   isResumingMount = false;
   if (attempts === null) {
@@ -1070,7 +1071,13 @@ function startFromSuspendedAttempts(
       if (hook.queue) {
         hook.queue.fiber = workInProgress;
       }
-      const copy: Hook = {...hook};
+      const copy: Hook = {
+        memoizedState: hook.memoizedState,
+        baseState: hook.baseState,
+        baseQueue: hook.baseQueue,
+        queue: hook.queue,
+        next: null,
+      };
       if (last === null) {
         workInProgress.memoizedState = copy;
       } else {
@@ -1084,35 +1091,57 @@ function startFromSuspendedAttempts(
       hookTypesDev = attempts[0].hookTypes;
     }
   }
-  attemptOfMemoCache = suspendedAttempts[0];
-  matchPropsOfAttempts(workInProgress.pendingProps);
+  for (let i = 0; i < suspendedAttempts.length; i++) {
+    if (suspendedAttempts[i].memoCache !== null) {
+      attemptOfMemoCache = suspendedAttempts[0];
+      matchPropsOfAttempts(workInProgress.pendingProps);
+      return;
+    }
+  }
 }
 
 function matchPropsOfAttempts(props: any): void {
-  if (suspendedAttempts !== null) {
-    matchCounts = suspendedAttempts.map(() => 0);
-    Object.keys({...suspendedAttempts[0].props, ...props}).forEach(name => {
-      matchAttempts(attempt => is(attempt.props[name], props[name]));
-    });
+  if (suspendedAttempts === null || attemptOfMemoCache === null) {
+    return;
   }
+  const counts: Array<number> = [];
+  for (let i = 0; i < suspendedAttempts.length; i++) {
+    const attemptProps = suspendedAttempts[i].props;
+    let count = 0;
+    for (const name in props) {
+      count += is(attemptProps[name], props[name]) ? 1 : 0;
+    }
+    // A prop that isn't there anymore is different too, if it had a value.
+    for (const name in attemptProps) {
+      count -= name in props || attemptProps[name] === undefined ? 0 : 1;
+    }
+    counts.push(count);
+  }
+  matchCounts = counts;
+  pickMemoCacheOfAttempts();
 }
 
 function matchStateOfAttempts(state: mixed): void {
-  matchAttempts(attempt => {
-    const hook = getHookOfAttempt(attempt);
-    return hook !== null && is(hook.memoizedState, state);
-  });
+  if (suspendedAttempts === null || matchCounts === null) {
+    return;
+  }
+  for (let i = 0; i < suspendedAttempts.length; i++) {
+    const hook = getHookOfAttempt(suspendedAttempts[i]);
+    if (hook !== null && is(hook.memoizedState, state)) {
+      matchCounts[i]++;
+    }
+  }
+  pickMemoCacheOfAttempts();
 }
 
-function matchAttempts(isMatch: SuspendedAttempt => boolean): void {
-  if (suspendedAttempts === null) {
+function pickMemoCacheOfAttempts(): void {
+  if (suspendedAttempts === null || matchCounts === null) {
     return;
   }
   let best = 0;
-  suspendedAttempts.forEach((attempt, i) => {
-    matchCounts[i] += isMatch(attempt) ? 1 : 0;
+  for (let i = 1; i < suspendedAttempts.length; i++) {
     best = matchCounts[i] > matchCounts[best] ? i : best;
-  });
+  }
   if (attemptOfMemoCache !== suspendedAttempts[best]) {
     attemptOfMemoCache = suspendedAttempts[best];
     const saved = attemptOfMemoCache.memoCache || [];

@@ -35,7 +35,7 @@ export type SuspendedAttempt = {
 type Position = {
   type: mixed,
   attempts: Array<SuspendedAttempt> | null,
-  children: Map<any, Position>,
+  children: Map<any, Position> | null,
 };
 
 // A component can suspend once in each pass of a render that updates its state.
@@ -51,22 +51,30 @@ function getPosition(
   create: boolean,
 ): Position | null {
   let positions: any = storage;
-  let key: any = getPermanentFiber(fiber);
+  let key: any;
   if (isMount && fiber.return !== null) {
     const parent = getPosition(storage, fiber.return, true, create);
     if (parent === null) {
       return null;
     }
     positions = parent.children;
+    if (positions === null) {
+      if (!create) {
+        return null;
+      }
+      positions = parent.children = new Map();
+    }
     // The tag tells the content of a boundary from its fallback.
     key = fiber.key !== null ? fiber.key : fiber.index * 64 + fiber.tag;
+  } else {
+    key = getPermanentFiber(fiber);
   }
   let position: Position | void = positions.get(key);
   if (position === undefined || position.type !== fiber.elementType) {
     if (!create) {
       return null;
     }
-    position = {type: fiber.elementType, attempts: null, children: new Map()};
+    position = {type: fiber.elementType, attempts: null, children: null};
     positions.set(key, position);
   }
   return position;
