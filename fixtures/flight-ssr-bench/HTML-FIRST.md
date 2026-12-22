@@ -34,14 +34,14 @@ const stream = renderToReadableStream(model, manifest, {htmlFirst, tee});
 // inside the Fizz render:
 const root = createFromTee(tee);                     // instead of createFromReadableStream
 // `stream` is still inlined into the HTML for the browser
-// Fizz onAllReady: done.resolve();   Fizz onError or abort: done.reject(error);
+// Fizz onAllReady: done.resolve();   Fizz onShellError: done.reject(error);
 ```
 
 From there:
 
 1. While Flight walks the render, it writes a `$J` stub to the bytes and hands a copy of the real element to the tee's reader at the same node. One walk classifies the subtree, checks taint and builds the copy from a single read of each property. SSR therefore shares no object with the server, and a getter is read once, so the HTML and a late row cannot disagree. Fizz sees the full content and writes complete HTML.
 2. The bytes carry the stubs and a `:P<id>` row that names the payload, so every decode of it in the browser shares the node that hydration adopted.
-3. Content the reader never rendered (the children of a closed modal) is written to the bytes as late rows once `htmlFirst` has fulfilled. If it rejects (Fizz reported an error or was aborted), React writes a row for every stub, so no refetch is needed. The Flight stream stays open until `htmlFirst` settles. There are no timers.
+3. Content the reader never rendered (the children of a closed modal) is written to the bytes as late rows once `htmlFirst` has fulfilled. So are the rows of the stubs in a Suspense boundary that errored or was aborted, because the HTML only has its fallback. The framework doesn't have to track errors: it fulfils `htmlFirst` when Fizz is all ready. If the shell errors there is no HTML, so the framework rejects and React writes a row for every stub. No case needs a refetch. The Flight stream stays open until `htmlFirst` settles. There are no timers.
 4. The browser sees the stubs and adopts the HTML. A stub is one hook. The renderer recognizes a stub by its `$$typeof` and passes it whether it is hydrating, which adds 10 lines to `ReactFiberBeginWork.js`.
 
 `htmlFirst` without a tee stubs nothing (unless `onValue` is given), and `htmlFirst: true`, the old form, does nothing. The webpack and Turbopack server entries take the option. The Parcel, ESM and unbundled entries take neither the option nor a tee. On a runtime without `AsyncLocalStorage`, the Edge client runs hints directly, as reading bytes does.
@@ -203,11 +203,10 @@ Other checks from the November 23 build:
 
 ## Limits
 
-- A rejection is all or nothing. One Fizz error makes React write every stubbed row of the page, so the page is about as large as with the option off but needs no second request. A framework can fulfil instead and let the affected stubs refetch.
 - A boundary that loses its DOM before hydration may still need `onMissingHTML` if the marker is missing and no late row arrived.
 - Flight excludes common nesting errors the browser rewrites, including a `<div>` inside a `<p>` and a `<tr>` directly inside a `<table>`. The check covers the static subtree and cannot see every surrounding ancestor.
 - `MIN_STUB_WEIGHT` estimates payload bytes, not hydration cost.
-- The hoisted `<head>` content of a page can differ from stock in which preload links appear. Resources that matter are the same.
+- A tee always delivers preload hints to Fizz, while reading bytes can drop them on a small page, so the preload links in `<head>` can differ from a render without a tee. Stubbing doesn't change them: a tee gives the same HTML with and without `htmlFirst`, apart from the markers.
 - Four Flight tests fail on experimental builds, and the same four fail on upstream alone. Three are Node Buffer pool tests, and the fourth is `ReactFlightAsyncDebugInfo` "can track async file reads".
 - Through the tee, SSR sees a weak promise's placeholder value instead of staying pending. Nothing reads one during SSR in Waku or Next.js today.
 - The scheduling change above has no unit test.

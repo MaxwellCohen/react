@@ -2742,21 +2742,12 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
     // Streams the HTML of `app` like a server does, reading the Flight
     // render through a tee. Boundaries complete as the Flight rows arrive, so
     // the HTML comes in chunks: the shell, then one per completed boundary.
-    // Like a framework, it rejects the htmlFirst thenable when Fizz reported
-    // an error. Returns the browser payload and the HTML chunks.
+    // Like a framework, it settles the htmlFirst thenable with allReady,
+    // whether or not Fizz reported an error. Returns the browser payload and the HTML chunks.
     function streamHTML(app, fizzOptions, flightOptions) {
       return serverAct(async () => {
-        let failed = false;
         const t = startTee(app, flightOptions);
-        const htmlStream = await t.renderHTML({
-          ...fizzOptions,
-          onError(error) {
-            failed = true;
-            if (fizzOptions && fizzOptions.onError) {
-              fizzOptions.onError(error);
-            }
-          },
-        });
+        const htmlStream = await t.renderHTML(fizzOptions);
         const chunks = [];
         const reader = htmlStream.getReader();
         const reading = (async () => {
@@ -2779,11 +2770,7 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
           }
         })();
         await htmlStream.allReady;
-        if (failed) {
-          t.settle.reject(new Error('The HTML render failed'));
-        } else {
-          t.settle.resolve();
-        }
+        t.settle.resolve();
         await reading;
         return {main: await t.browser, chunks};
       });
@@ -3038,7 +3025,7 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
       return {chunks, errors};
     }
 
-    it('writes every row when the HTML render failed, so a boundary that client-renders after a server error shows its static siblings', async () => {
+    it('writes the rows of a boundary that errored, so it shows its static siblings when it client-renders', async () => {
       const {App, goToClient} = makeFragileApp(true, true);
       const serverErrors = [];
       const {main, chunks} = await streamHTML(<App />, {
@@ -3050,11 +3037,10 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
       expect(serverErrors).toEqual(['window is not defined']);
       expect(chunks.join('')).toContain('loading');
       expect(chunks.join('')).not.toContain('static-sibling');
-      // Fizz failed, so the framework rejected: every stubbed row is in the
-      // payload, including the shell's, which SSR did render.
       expect(main).toContain('static-sibling');
       expect(main).toContain('static-p');
-      expect(main).toContain('shell-text');
+      // The HTML has the shell, so its row is still left out.
+      expect(main).not.toContain('shell-text');
       goToClient();
       const missing = jest.fn();
       const {container, errors} = await hydrateStream(
@@ -3075,6 +3061,101 @@ describe('ReactFlightDOMBrowser HTML-first Flight', () => {
       expect(missing).not.toHaveBeenCalled();
       expect(errors.filter(e => !e.startsWith('recoverable'))).toEqual([]);
       expect(reportedErrors).toEqual([]);
+    });
+
+    it('writes the rows of a boundary that completed in one that errored, and no others', async () => {
+      let onServer = true;
+      const Fragile = clientExports(function Fragile({wait}) {
+        if (onServer) {
+          use(wait);
+          throw new Error('window is not defined');
+        }
+        return <b>client-ok</b>;
+      });
+      const App = () => (
+        <main>
+          <React.Suspense fallback={<i>loading-other</i>}>
+            <p>{'other-text' + FILL}</p>
+          </React.Suspense>
+          <React.Suspense fallback={<i>loading-outer</i>}>
+            <p>{'outer-text' + FILL}</p>
+            <React.Suspense fallback={<i>loading-inner</i>}>
+              <p>{'inner-text' + FILL}</p>
+            </React.Suspense>
+            <Fragile wait={delay(10)} />
+          </React.Suspense>
+          <React.Suspense fallback={<i>loading-last</i>}>
+            <p>{'last-text' + FILL}</p>
+          </React.Suspense>
+        </main>
+      );
+      const serverErrors = [];
+      const {main, chunks} = await streamHTML(<App />, {
+        onError(error) {
+          serverErrors.push(error.message);
+        },
+      });
+      expect(serverErrors).toEqual(['window is not defined']);
+      expect(main).toContain('outer-text');
+      expect(main).toContain('inner-text');
+      expect(main).not.toContain('other-text');
+      expect(main).not.toContain('last-text');
+      onServer = false;
+      const missing = jest.fn();
+      const {container, errors} = await hydrateStream(
+        main,
+        chunks,
+        chunks.length,
+        missing,
+      );
+      const text = visibleText(container);
+      ['other', 'outer', 'inner', 'last'].forEach(name =>
+        expect(text).toContain(name + '-text'),
+      );
+      expect(text).toContain('client-ok');
+      expect(missing).not.toHaveBeenCalled();
+      expect(errors.filter(e => !e.startsWith('recoverable'))).toEqual([]);
+      // Fizz's scripts find segments by id, so leave none for other tests.
+      container.remove();
+    });
+
+    it('writes the rows of a boundary that was pending when the HTML render was aborted', async () => {
+      let onServer = true;
+      const Slow = clientExports(function Slow() {
+        if (onServer) {
+          use(new Promise(() => {}));
+        }
+        return <b>client-ok</b>;
+      });
+      const App = () => (
+        <main>
+          <h1>{'shell-text' + FILL}</h1>
+          <React.Suspense fallback={<i>loading</i>}>
+            <p>{'pending-text' + FILL}</p>
+            <Slow />
+          </React.Suspense>
+        </main>
+      );
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new Error('timeout')), 20);
+      const {main, chunks} = await streamHTML(<App />, {
+        signal: controller.signal,
+        onError() {},
+      });
+      expect(main).toContain('pending-text');
+      expect(main).not.toContain('shell-text');
+      onServer = false;
+      const missing = jest.fn();
+      const {container} = await hydrateStream(
+        main,
+        chunks,
+        chunks.length,
+        missing,
+      );
+      expect(visibleText(container)).toContain('pending-text');
+      expect(visibleText(container)).toContain('client-ok');
+      expect(missing).not.toHaveBeenCalled();
+      container.remove();
     });
 
     it('recovers a boundary that client-renders after a hydration mismatch', async () => {
