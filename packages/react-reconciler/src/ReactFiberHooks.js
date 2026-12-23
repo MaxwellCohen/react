@@ -40,6 +40,7 @@ import {
   enableTransitionTracing,
   enableLegacyCache,
   enableNoCloningMemoCache,
+  enableSuspendedMemoReuse,
   enableViewTransition,
   enableGestureTransition,
 } from 'shared/ReactFeatureFlags';
@@ -74,6 +75,10 @@ import {
   higherEventPriority,
 } from './ReactEventPriorities';
 import {readContext, checkIfContextChanged} from './ReactFiberNewContext';
+import {
+  hasSuspendedAttempts,
+  findSuspendedAttempt,
+} from './ReactFiberSuspendedAttempts';
 import {HostRoot, CacheComponent, HostComponent} from './ReactWorkTags';
 import {
   LayoutStatic as LayoutStaticEffect,
@@ -142,6 +147,7 @@ import {
   createThenableState,
   SuspenseException,
   SuspenseActionException,
+  getSuspendedThenable,
 } from './ReactFiberThenable';
 import type {ThenableState} from './ReactFiberThenable';
 import type {Transition} from 'react/src/ReactStartTransition';
@@ -174,6 +180,9 @@ export type UpdateQueue<S, A> = {
   dispatch: (A => mixed) | null,
   lastRenderedReducer: ((S, A) => S) | null,
   lastRenderedState: S | null,
+  // With enableSuspendedMemoReuse: the fiber that dispatches go to, when a
+  // mount resumed the queue of an attempt that suspended.
+  fiber?: Fiber | null,
 };
 
 let didWarnAboutMismatchedHooksForComponent;
@@ -559,6 +568,10 @@ export function renderWithHooks<Props, SecondArg>(
         ? HooksDispatcherOnMount
         : HooksDispatcherOnUpdate;
   }
+  isResumingSuspendedMount =
+    enableSuspendedMemoReuse &&
+    hasSuspendedAttempts() &&
+    resumeSuspendedAttempt(current, workInProgress);
 
   // In Strict Mode, during development, user functions are double invoked to
   // help detect side effects. The logic for how this is implemented for in
@@ -590,9 +603,7 @@ export function renderWithHooks<Props, SecondArg>(
     __DEV__ && (workInProgress.mode & StrictLegacyMode) !== NoMode;
 
   shouldDoubleInvokeUserFnsInHooksDEV = shouldDoubleRenderDEV;
-  let children = __DEV__
-    ? callComponentInDEV(Component, props, secondArg)
-    : Component(props, secondArg);
+  let children = callComponentWithHooks(Component, props, secondArg);
   shouldDoubleInvokeUserFnsInHooksDEV = false;
 
   // Check if there was a render phase update
@@ -814,6 +825,7 @@ function renderWithHooksAgain<Props, SecondArg>(
     }
 
     numberOfReRenders += 1;
+    isResumingSuspendedMount = false;
     if (__DEV__) {
       // Even when hot reloading, allow dependencies to stabilize
       // after first render to prevent infinite render phase updates.
@@ -837,11 +849,35 @@ function renderWithHooksAgain<Props, SecondArg>(
       ? HooksDispatcherOnRerenderInDEV
       : HooksDispatcherOnRerender;
 
-    children = __DEV__
-      ? callComponentInDEV(Component, props, secondArg)
-      : Component(props, secondArg);
+    children = callComponentWithHooks(Component, props, secondArg);
   } while (didScheduleRenderPhaseUpdateDuringThisPass);
   return children;
+}
+
+function callComponentWithHooks<Props, SecondArg>(
+  Component: (p: Props, arg: SecondArg) => any,
+  props: Props,
+  secondArg: SecondArg,
+): any {
+  if (!enableSuspendedMemoReuse) {
+    return __DEV__
+      ? callComponentInDEV(Component, props, secondArg)
+      : Component(props, secondArg);
+  }
+  try {
+    return __DEV__
+      ? callComponentInDEV(Component, props, secondArg)
+      : Component(props, secondArg);
+  } catch (x) {
+    if (x !== SuspenseException || !didScheduleRenderPhaseUpdateDuringThisPass) {
+      throw x;
+    }
+    // The component updated its own state, then suspended on data for the
+    // state before the update. Instead of waiting for that data, render again
+    // right away with the new state.
+    getSuspendedThenable();
+    return null;
+  }
 }
 
 export function renderTransitionAwareHostComponentWithHooks(
@@ -956,6 +992,10 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   workInProgressHook = null;
 
   if (__DEV__) {
+    if (enableSuspendedMemoReuse) {
+      // Kept with the attempt, for the hook order checks of a resumed mount.
+      workInProgress._debugHookTypes = hookTypesDev;
+    }
     hookTypesDev = null;
     hookTypesUpdateIndexDev = -1;
 
@@ -966,6 +1006,110 @@ export function resetHooksOnUnwind(workInProgress: Fiber): void {
   localIdCounter = 0;
   thenableIndexCounter = 0;
   thenableState = null;
+}
+
+// With enableSuspendedMemoReuse, the next attempt at a component that suspended
+// starts from the hooks of that attempt, which its boundary kept
+// (ReactFiberSuspendedAttempts). A mount resumes it the way a component is
+// replayed in place once its data resolves. An update takes its state hooks
+// from the committed fiber, so updates are processed as usual, and its other
+// hooks from the attempt; `useMemo` and `useCallback` still check their deps.
+let isResumingSuspendedMount: boolean = false;
+
+function resumeSuspendedAttempt(
+  current: Fiber | null,
+  workInProgress: Fiber,
+): boolean {
+  const root = getWorkInProgressRoot();
+  const saved =
+    root !== null ? findSuspendedAttempt(root, workInProgress, renderLanes) : null;
+  if (saved === null) {
+    return false;
+  }
+  const attempt = saved.fiber;
+  // State the attempt set during its own render is kept if nothing committed
+  // since, and the props are the same: the render would set it again.
+  const keepsRenderPhaseState =
+    current !== null &&
+    current.memoizedState === saved.committedHooks &&
+    hasSameProps(attempt.pendingProps, workInProgress.pendingProps);
+  const memoCache: ?MemoCache =
+    attempt.updateQueue !== null
+      ? (attempt.updateQueue as any).memoCache
+      : null;
+  if (
+    memoCache != null &&
+    (current === null ||
+      !hasSameProps(current.memoizedProps, workInProgress.pendingProps))
+  ) {
+    // On an update back to the committed props, the committed cache is the
+    // one that matches.
+    const updateQueue = createFunctionComponentUpdateQueue();
+    updateQueue.memoCache = {
+      data: enableNoCloningMemoCache
+        ? memoCache.data
+        : memoCache.data.map(array => array.slice()),
+      index: 0,
+    };
+    workInProgress.updateQueue = updateQueue as any;
+  }
+  let last: Hook | null = null;
+  let committed: Hook | null = current !== null ? current.memoizedState : null;
+  for (let hook = attempt.memoizedState; hook !== null; hook = hook.next) {
+    let source = hook;
+    if (committed !== null && committed.queue !== null) {
+      source =
+        keepsRenderPhaseState &&
+        committed.baseQueue === null &&
+        committed.queue.pending === null
+          ? {
+              ...committed,
+              memoizedState: hook.memoizedState,
+              baseState: hook.baseState,
+            }
+          : committed;
+    }
+    const copy: Hook = {...source, next: null};
+    committed = committed !== null ? committed.next : null;
+    if (last === null) {
+      workInProgress.memoizedState = copy;
+    } else {
+      last.next = copy;
+    }
+    last = copy;
+    if (current === null && copy.queue !== null) {
+      // Setters that the attempt's closures captured update this fiber.
+      copy.queue.fiber = workInProgress;
+    }
+  }
+  if (current !== null || last === null) {
+    return false;
+  }
+  workInProgress.flags |=
+    attempt.flags &
+    (StaticMaskEffect | MountLayoutDevEffect | MountPassiveDevEffect);
+  if (__DEV__ && attempt._debugHookTypes != null) {
+    hookTypesDev = attempt._debugHookTypes.slice();
+  }
+  ReactSharedInternals.H = __DEV__
+    ? HooksDispatcherOnRerenderInDEV
+    : HooksDispatcherOnRerender;
+  return true;
+}
+
+// A missing prop is the same as one that is undefined.
+function hasSameProps(a: Object, b: Object): boolean {
+  for (const key in a) {
+    if (!Object.is(a[key], b[key])) {
+      return false;
+    }
+  }
+  for (const key in b) {
+    if (!Object.is(a[key], b[key])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function mountWorkInProgressHook(): Hook {
@@ -1019,6 +1163,18 @@ function updateWorkInProgressHook(): Hook {
     nextWorkInProgressHook = workInProgressHook.next;
 
     currentHook = nextCurrentHook;
+    if (
+      enableSuspendedMemoReuse &&
+      isResumingSuspendedMount &&
+      nextWorkInProgressHook === null
+    ) {
+      // A resumed attempt that threw a promise didn't call the hooks after
+      // it, or reach a `use` that switches to mount, so switch here.
+      // TODO: Remove when throwing a promise to suspend is no longer supported.
+      ReactSharedInternals.H = __DEV__
+        ? HooksDispatcherOnMountInDEV
+        : HooksDispatcherOnMount;
+    }
   } else {
     // Clone from the current hook.
 
@@ -1582,6 +1738,10 @@ function rerenderReducer<S, I, A>(
   init?: I => S,
 ): [S, Dispatch<A>] {
   const hook = updateWorkInProgressHook();
+  if (enableSuspendedMemoReuse && isResumingSuspendedMount) {
+    // Updates since the attempt are processed in their lanes, as in an update.
+    return updateReducerImpl(hook, hook, reducer);
+  }
   const queue = hook.queue;
 
   if (queue === null) {
@@ -2924,9 +3084,34 @@ function updateCallback<T>(callback: T, deps: Array<mixed> | void | null): T {
     if (areHookInputsEqual(nextDeps, prevDeps)) {
       return prevState[0];
     }
+    if (enableSuspendedMemoReuse) {
+      const committed = reuseCommittedMemo(hook, prevState, nextDeps);
+      if (committed !== null) {
+        return committed[0];
+      }
+    }
   }
   hook.memoizedState = [callback, nextDeps];
   return callback;
+}
+
+// When a memo came from a resumed attempt (or an earlier pass) and its deps
+// don't match, the committed one may.
+function reuseCommittedMemo(
+  hook: Hook,
+  prevState: any,
+  nextDeps: Array<mixed>,
+): any {
+  const committed = currentHook !== null ? currentHook.memoizedState : null;
+  if (
+    committed === null ||
+    committed === prevState ||
+    !areHookInputsEqual(nextDeps, committed[1])
+  ) {
+    return null;
+  }
+  hook.memoizedState = committed;
+  return committed;
 }
 
 function mountMemo<T>(
@@ -2960,6 +3145,12 @@ function updateMemo<T>(
     const prevDeps: Array<mixed> | null = prevState[1];
     if (areHookInputsEqual(nextDeps, prevDeps)) {
       return prevState[0];
+    }
+    if (enableSuspendedMemoReuse) {
+      const committed = reuseCommittedMemo(hook, prevState, nextDeps);
+      if (committed !== null) {
+        return committed[0];
+      }
     }
   }
   const nextValue = nextCreate();
@@ -3630,6 +3821,9 @@ function dispatchReducerAction<S, A>(
     }
   }
 
+  if (enableSuspendedMemoReuse && queue.fiber != null) {
+    fiber = queue.fiber;
+  }
   const lane = requestUpdateLane(fiber);
 
   const update: Update<S, A> = {
@@ -3673,6 +3867,9 @@ function dispatchSetState<S, A>(
     }
   }
 
+  if (enableSuspendedMemoReuse && queue.fiber != null) {
+    fiber = queue.fiber;
+  }
   const lane = requestUpdateLane(fiber);
   const didScheduleUpdate = dispatchSetStateInternal(
     fiber,
@@ -3764,6 +3961,9 @@ function dispatchOptimisticSetState<S, A>(
   queue: UpdateQueue<S, A>,
   action: A,
 ): void {
+  if (enableSuspendedMemoReuse && queue.fiber != null) {
+    fiber = queue.fiber;
+  }
   const transition = requestCurrentTransition();
 
   if (__DEV__) {

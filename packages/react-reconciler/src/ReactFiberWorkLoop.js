@@ -58,7 +58,9 @@ import {
   enableViewTransition,
   enableGestureTransition,
   enableDefaultTransitionIndicator,
+  enableSuspendedMemoReuse,
 } from 'shared/ReactFeatureFlags';
+import {pruneSuspendedAttempts} from './ReactFiberSuspendedAttempts';
 import {resetOwnerStackLimit} from 'shared/ReactOwnerStackReset';
 import ReactSharedInternals from 'shared/ReactSharedInternals';
 import noop from 'shared/noop';
@@ -3999,6 +4001,9 @@ function flushMutationEffects(): void {
   // componentWillUnmount, but before the layout phase, so that the finished
   // work is current during componentDidMount/Update.
   root.current = finishedWork;
+  if (enableSuspendedMemoReuse) {
+    pruneSuspendedAttempts(root, lanes);
+  }
   pendingEffectsStatus = PENDING_LAYOUT_PHASE;
 }
 

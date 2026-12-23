@@ -50,6 +50,7 @@ import {checkAttributeStringCoercion} from 'shared/CheckStringCoercion';
 import {getFormState} from './ReactFizzServer';
 
 import noop from 'shared/noop';
+import {enableSuspendedMemoReuse} from 'shared/ReactFeatureFlags';
 
 type BasicStateAction<S> = (S => S) | S;
 type Dispatch<A> = A => void;
@@ -92,6 +93,10 @@ let actionStateMatchingIndex: number = -1;
 // Counts the number of use(thenable) calls in this component
 let thenableIndexCounter: number = 0;
 let thenableState: ThenableState | null = null;
+// With enableSuspendedMemoReuse, the component that threw last and its hooks,
+// kept with the thenable state that the task retries with. The retry starts
+// from them as a re-render, so memoized values and initializers are reused.
+let suspendedHooks: [Object, Hook | null] | null = null;
 
 const browserReasonInitializationFallback =
   'The reason for browser-only rendering could not be determined because its ' +
@@ -297,6 +302,14 @@ export function prepareToUseHooks(
   actionStateMatchingIndex = -1;
   thenableIndexCounter = 0;
   thenableState = prevThenableState;
+  const saved =
+    enableSuspendedMemoReuse && prevThenableState !== null
+      ? (prevThenableState as any)._hooks
+      : undefined;
+  if (saved !== undefined) {
+    currentlyRenderingComponent = saved[0];
+    firstWorkInProgressHook = saved[1];
+  }
 }
 
 export function prepareToUseThenableState(
@@ -333,13 +346,29 @@ export function finishHooks(
     children = Component(props, refOrContext);
   }
 
-  resetHooksState();
+  clearHooksState();
   return children;
 }
 
 export function getThenableStateAfterSuspending(): null | ThenableState {
   const state = thenableState;
   thenableState = null;
+  return keepSuspendedHooks(state);
+}
+
+// TODO: Remove when throwing a promise to suspend is no longer supported.
+// Must not read thenableState: an ancestor may have leftover state on this task.
+export function getThenableStateAfterThrowing(): null | ThenableState {
+  return keepSuspendedHooks(
+    suspendedHooks !== null ? createThenableState() : null,
+  );
+}
+
+function keepSuspendedHooks(state: null | ThenableState): null | ThenableState {
+  if (enableSuspendedMemoReuse && state !== null && suspendedHooks !== null) {
+    (state as any)._hooks = suspendedHooks;
+  }
+  suspendedHooks = null;
   return state;
 }
 
@@ -366,6 +395,14 @@ export function getActionStateMatchingIndex(): number {
 
 // Reset the internal hooks state if an error occurs while rendering a component
 export function resetHooksState(): void {
+  if (enableSuspendedMemoReuse && currentlyRenderingComponent !== null) {
+    // It may have suspended. Kept until its thenable state is taken.
+    suspendedHooks = [currentlyRenderingComponent, firstWorkInProgressHook];
+  }
+  clearHooksState();
+}
+
+function clearHooksState(): void {
   if (__DEV__) {
     isInHookUserCodeInDev = false;
   }
@@ -866,6 +903,18 @@ function useCacheRefresh(): <T>(?() => T, ?T) => void {
 }
 
 function useMemoCache(size: number): Array<mixed> {
+  if (enableSuspendedMemoReuse) {
+    // Kept in the hooks, so a re-render and a retry use the same cache.
+    const hook = createWorkInProgressHook();
+    if (hook.memoizedState === null || hook.memoizedState.length !== size) {
+      hook.memoizedState = createMemoCache(size);
+    }
+    return hook.memoizedState;
+  }
+  return createMemoCache(size);
+}
+
+function createMemoCache(size: number): Array<mixed> {
   const data = new Array<any>(size);
   for (let i = 0; i < size; i++) {
     data[i] = REACT_MEMO_CACHE_SENTINEL;
